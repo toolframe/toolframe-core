@@ -4,6 +4,12 @@ For installation and platform support, see the [README](README.md).
 
 ## Unreleased
 
+### Changed
+
+- The launcher reuses installed uv versions `>=0.12.1,<0.14` when preparing
+  Core and plugins. See [runtime preparation](docs/runtime.md#python-and-offline-startup)
+  for the Python requirement on uv 0.12.1.
+
 ## v0.8.4 — 2026-11-11
 
 ### Added

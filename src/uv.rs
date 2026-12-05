@@ -21,7 +21,8 @@ use std::fs::OpenOptions;
 
 const RELEASE_MANIFEST: &str = include_str!("../uv-release-manifest.txt");
 const UV_RELEASE_BASE_URL: &str = "https://github.com/astral-sh/uv/releases/download";
-const MINIMUM_UV_VERSION: (u64, u64, u64) = (0, 13, 7);
+const MINIMUM_UV_VERSION: (u64, u64, u64) = (0, 12, 1);
+const UV_WITH_PYTHON_3_14_7_DOWNLOAD: (u64, u64, u64) = (0, 12, 2);
 const MAXIMUM_UV_VERSION_EXCLUSIVE: (u64, u64, u64) = (0, 14, 0);
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -110,15 +111,20 @@ pub async fn resolve(
     explicit: Option<&Path>,
     runtime_root: &Path,
     offline: bool,
+    bootstrap_python: Option<&str>,
 ) -> Result<ResolvedUv> {
     let release = release_for_current_target()?;
     let search_path = env::var_os("PATH");
+    // A custom catalog can provide newer Python builds to older uv.
+    let bootstrap_python =
+        bootstrap_python.filter(|_| env::var_os("UV_PYTHON_DOWNLOADS_JSON_URL").is_none());
     resolve_with_path(
         explicit,
         runtime_root,
         offline,
         search_path.as_deref(),
         release.as_ref(),
+        bootstrap_python,
     )
     .await
 }
@@ -129,17 +135,18 @@ async fn resolve_with_path(
     offline: bool,
     search_path: Option<&OsStr>,
     release: Option<&UvRelease>,
+    bootstrap_python: Option<&str>,
 ) -> Result<ResolvedUv> {
     if let Some(path) = explicit {
-        return inspect_candidate(path, None, UvSource::Configured)
+        return inspect_candidate(path, None, UvSource::Configured, bootstrap_python)
             .await
-            .context("the configured UV executable is invalid");
+            .context("cannot use the configured UV executable");
     }
 
     let executable_name = if cfg!(windows) { "uv.exe" } else { "uv" };
     let managed_uv = runtime_root.join(executable_name);
     if let Some(candidate) =
-        matching_path_candidate(executable_name, search_path, &managed_uv).await
+        matching_path_candidate(executable_name, search_path, &managed_uv, bootstrap_python).await
     {
         return Ok(candidate);
     }
@@ -150,7 +157,7 @@ async fn resolve_with_path(
                 managed_uv.display()
             );
         }
-        Ok(_) => match inspect_candidate(&managed_uv, release, UvSource::Managed).await {
+        Ok(_) => match inspect_candidate(&managed_uv, release, UvSource::Managed, None).await {
             Ok(candidate) => return Ok(candidate),
             Err(error) => Some(error),
         },
@@ -198,7 +205,7 @@ async fn resolve_with_path(
         }
 
         download_and_install(release, runtime_root, &managed_uv).await?;
-        return inspect_candidate(&managed_uv, Some(release), UvSource::Downloaded)
+        return inspect_candidate(&managed_uv, Some(release), UvSource::Downloaded, None)
             .await
             .context("the newly downloaded UV executable failed verification");
     }
@@ -215,6 +222,7 @@ async fn matching_path_candidate(
     name: &str,
     search_path: Option<&OsStr>,
     managed_uv: &Path,
+    bootstrap_python: Option<&str>,
 ) -> Option<ResolvedUv> {
     let managed_uv = managed_uv.canonicalize().ok();
     for directory in env::split_paths(search_path?) {
@@ -223,7 +231,9 @@ async fn matching_path_candidate(
         if managed_uv.is_some() && candidate.canonicalize().ok() == managed_uv {
             continue;
         }
-        if let Ok(candidate) = inspect_candidate(&candidate, None, UvSource::Path).await {
+        if let Ok(candidate) =
+            inspect_candidate(&candidate, None, UvSource::Path, bootstrap_python).await
+        {
             return Some(candidate);
         }
     }
@@ -234,6 +244,7 @@ async fn inspect_candidate(
     path: &Path,
     release: Option<&UvRelease>,
     source: UvSource,
+    bootstrap_python: Option<&str>,
 ) -> Result<ResolvedUv> {
     let path = validate_executable(path)?;
     if let Some(release) = release {
@@ -297,6 +308,36 @@ async fn inspect_candidate(
             MAXIMUM_UV_VERSION_EXCLUSIVE.1,
             MAXIMUM_UV_VERSION_EXCLUSIVE.2,
         );
+    } else if build.semantic_version < UV_WITH_PYTHON_3_14_7_DOWNLOAD
+        && let Some(request) = bootstrap_python
+    {
+        // Match the interpreter search used by `uv venv` on a fresh Core bootstrap.
+        let status = time::timeout(
+            VERSION_CHECK_TIMEOUT,
+            crate::bootstrap_command(&path)
+                .args([
+                    "--no-config",
+                    "--offline",
+                    "python",
+                    "find",
+                    "--no-project",
+                    "--system",
+                    request,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status(),
+        )
+        .await
+        .with_context(|| format!("timed out looking for {request} with {}", path.display()))??;
+        if !status.success() {
+            bail!(
+                "uv {} needs an installed {request}; install that interpreter or use uv >=0.12.2,<0.14 for its built-in download",
+                build.version
+            );
+        }
     }
 
     Ok(ResolvedUv {
@@ -977,6 +1018,11 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_uv(path: &Path, output: &str) {
+        write_script(path, &format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n"));
+    }
+
+    #[cfg(unix)]
+    fn write_script(path: &Path, script: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         // A sibling test can fork while a writable fixture descriptor is open.
         // Write in a child so that descriptor cannot be inherited by other tests.
@@ -990,29 +1036,76 @@ mod tests {
             .stdin
             .take()
             .unwrap()
-            .write_all(format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n").as_bytes())
+            .write_all(script.as_bytes())
             .expect("write fake uv script");
         assert!(writer.wait().expect("wait for fake uv writer").success());
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn external_uv_accepts_supported_patches_without_official_hash_or_target() {
+    async fn minimum_uv_requires_local_python_only_for_a_new_core_environment() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("first/uv");
+        let second = directory.path().join("second/uv");
+        let managed = directory.path().join("managed");
+        let request = "cpython-3.14.7-macos-aarch64-none";
+        write_script(
+            &first,
+            &format!(
+                r#"#!/bin/sh
+case "$*" in
+    --version) echo 'uv 0.12.1' ;;
+    '--no-config --offline python find --no-project --system {request}') test -f "$0.python" ;;
+    *) exit 2 ;;
+esac
+"#
+            ),
+        );
+        fake_uv(&second, "uv 0.12.2");
+        let path = env::join_paths([first.parent().unwrap(), second.parent().unwrap()]).unwrap();
+        let search = Some(path.as_os_str());
+        let first_path = first.canonicalize().unwrap();
+
+        let warm = resolve_with_path(None, &managed, true, search, None, None)
+            .await
+            .unwrap();
+        assert_eq!(warm.path, first_path);
+        let cold = resolve_with_path(None, &managed, true, search, None, Some(request))
+            .await
+            .unwrap();
+        assert_eq!(cold.path, second.canonicalize().unwrap());
+
+        let error = resolve_with_path(Some(&first), &managed, true, search, None, Some(request))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains(&format!("needs an installed {request}")));
+
+        fs::write(first.with_extension("python"), b"").unwrap();
+        let cold = resolve_with_path(None, &managed, true, search, None, Some(request))
+            .await
+            .unwrap();
+        assert_eq!(cold.path, first_path);
+        assert!(!managed.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_uv_accepts_supported_versions_without_official_hash_or_target() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("custom-uv");
-        for version in ["0.13.7", "0.13.8", "0.13.9"] {
+        for version in ["0.12.1", "0.12.2", "0.12.8", "0.13.0", "0.13.7", "0.13.9"] {
             fake_uv(&path, &format!("uv {version} (custom build)"));
-            let resolved = inspect_candidate(&path, None, UvSource::Configured)
+            let resolved = inspect_candidate(&path, None, UvSource::Configured, None)
                 .await
                 .unwrap();
             assert_eq!(resolved.version, version);
         }
-        for version in ["0.8.24", "0.12.24", "0.13.6", "0.14.0", "1.0.0"] {
+        for version in ["0.8.24", "0.12.0", "0.14.0", "1.0.0"] {
             fake_uv(&path, &format!("uv {version}"));
-            let error = inspect_candidate(&path, None, UvSource::Configured)
+            let error = inspect_candidate(&path, None, UvSource::Configured, None)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains(">=0.13.7,<0.14.0"), "{error}");
+            assert!(error.to_string().contains(">=0.12.1,<0.14.0"), "{error}");
         }
     }
 
@@ -1022,7 +1115,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let explicit = directory.path().join("renamed uv");
         let path_directory = directory.path().join("bin");
-        fake_uv(&explicit, "uv 0.13.7");
+        fake_uv(&explicit, "uv 0.12.1");
         fake_uv(&path_directory.join("uv"), "uv 0.13.9");
         let managed_root = directory.path().join("managed");
         let release = release_for_target("aarch64-apple-darwin").unwrap();
@@ -1032,6 +1125,7 @@ mod tests {
             true,
             Some(path_directory.as_os_str()),
             Some(&release),
+            None,
         )
         .await
         .unwrap();
@@ -1039,18 +1133,19 @@ mod tests {
         assert_eq!(resolved.path, explicit.canonicalize().unwrap());
         assert!(!managed_root.exists());
 
-        fake_uv(&explicit, "uv 0.13.6");
+        fake_uv(&explicit, "uv 0.12.0");
         let error = resolve_with_path(
             Some(&explicit),
             &managed_root,
             true,
             Some(path_directory.as_os_str()),
             Some(&release),
+            None,
         )
         .await
         .unwrap_err();
-        assert!(format!("{error:#}").contains("configured UV executable is invalid"));
-        assert!(format!("{error:#}").contains("UV 0.13.6 is unsupported"));
+        assert!(format!("{error:#}").contains("cannot use the configured UV executable"));
+        assert!(format!("{error:#}").contains("UV 0.12.0 is unsupported"));
         assert!(!managed_root.exists());
     }
 
@@ -1063,9 +1158,9 @@ mod tests {
             .map(|name| directory.path().join(name))
             .collect();
         fake_uv(&bins[1].join("uv"), "not uv");
-        fake_uv(&bins[2].join("uv"), "uv 0.13.6");
+        fake_uv(&bins[2].join("uv"), "uv 0.12.0");
         fake_uv(&bins[3].join("uv"), "uv 0.14.0");
-        fake_uv(&bins[4].join("uv"), "uv 0.13.7");
+        fake_uv(&bins[4].join("uv"), "uv 0.12.8");
         fake_uv(&bins[5].join("uv"), "uv 0.13.9");
         let search_path = env::join_paths(&bins).unwrap();
         let managed_root = directory.path().join("managed");
@@ -1076,6 +1171,7 @@ mod tests {
             true,
             Some(&search_path),
             Some(&release),
+            None,
         )
         .await
         .unwrap();
@@ -1092,6 +1188,7 @@ mod tests {
                 true,
                 Some(&search_path),
                 Some(&release),
+                None,
             )
             .await
             .unwrap(),
@@ -1111,7 +1208,7 @@ mod tests {
         let mut release = release_for_target("aarch64-apple-darwin").unwrap();
         release.executable_sha256 = sha256_file(&managed).unwrap();
         let old_bin = directory.path().join("old");
-        fake_uv(&old_bin.join("uv"), "uv 0.13.6");
+        fake_uv(&old_bin.join("uv"), "uv 0.12.0");
         let alias_bin = directory.path().join("alias");
         fs::create_dir_all(&alias_bin).unwrap();
         symlink(&managed, alias_bin.join("uv")).unwrap();
@@ -1122,6 +1219,7 @@ mod tests {
             true,
             Some(&search_path),
             Some(&release),
+            None,
         )
         .await
         .unwrap();
@@ -1135,6 +1233,7 @@ mod tests {
             true,
             Some(&search_path),
             Some(&release),
+            None,
         )
         .await
         .unwrap_err()
@@ -1227,7 +1326,7 @@ mod tests {
         fake_uv(&path, "uv 0.13.7 (test 2026-09-03 aarch64-apple-darwin)");
         let mut release = release_for_target("aarch64-apple-darwin").expect("read release");
         release.executable_sha256 = sha256_file(&path).expect("hash exact fake uv");
-        let resolved = inspect_candidate(&path, Some(&release), UvSource::Managed)
+        let resolved = inspect_candidate(&path, Some(&release), UvSource::Managed, None)
             .await
             .expect("accept exact fake uv");
         assert_eq!(resolved.version, "0.13.7");
@@ -1236,7 +1335,7 @@ mod tests {
         let path = directory.path().join("old-uv");
         fake_uv(&path, "uv 0.13.6 (test 2026-09-03 aarch64-apple-darwin)");
         release.executable_sha256 = sha256_file(&path).expect("hash old fake uv");
-        let error = inspect_candidate(&path, Some(&release), UvSource::Managed)
+        let error = inspect_candidate(&path, Some(&release), UvSource::Managed, None)
             .await
             .unwrap_err();
         assert!(
@@ -1247,7 +1346,7 @@ mod tests {
         let path = directory.path().join("wrong-target-uv");
         fake_uv(&path, "uv 0.13.7 (test 2026-09-03 x86_64-apple-darwin)");
         release.executable_sha256 = sha256_file(&path).expect("hash wrong-target fake uv");
-        let error = inspect_candidate(&path, Some(&release), UvSource::Managed)
+        let error = inspect_candidate(&path, Some(&release), UvSource::Managed, None)
             .await
             .unwrap_err();
         assert!(
@@ -1261,7 +1360,7 @@ mod tests {
     async fn offline_mode_does_not_download_a_missing_managed_uv() {
         let directory = tempfile::tempdir().expect("create temp directory");
         let release = release_for_target("aarch64-apple-darwin").unwrap();
-        let error = resolve_with_path(None, directory.path(), true, None, Some(&release))
+        let error = resolve_with_path(None, directory.path(), true, None, Some(&release), None)
             .await
             .expect_err("offline resolution should fail")
             .to_string();
