@@ -52,22 +52,33 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/toolframe", "--home", "/data"]
 CMD ["serve", "--host", "0.0.0.0"]
 
-FROM runtime AS ps-dependencies
+FROM runtime AS distroless-dependencies
 USER root
 # Core uses ps to reconcile worker ownership. Retain the final base's libc and
 # loader, and copy only ps's additional shared libraries under their SONAMEs.
 # Include dpkg status fragments so scanners can identify these copied components.
-RUN mkdir -p /opt/ps-libs/var/lib/dpkg/status.d \
+WORKDIR /opt/distroless-files
+RUN mkdir -p var/lib/dpkg/status.d \
     && ldd /usr/bin/ps | awk '/=> \// { print $3 }' | while read -r library; do \
          case "$library" in */libc.so.*|*/libm.so.*) continue ;; esac; \
          directory=$(dirname "$(readlink -f "$library")"); \
-         install -D "$library" "/opt/ps-libs$directory/$(basename "$library")"; \
+         install -D "$library" ".$directory/$(basename "$library")"; \
          package=$(dpkg-query -S "$(readlink -f "$library")") || exit 1; \
          package=${package%%:*}; \
-         dpkg-query -s "$package" > "/opt/ps-libs/var/lib/dpkg/status.d/$package" || exit 1; \
+         dpkg-query -s "$package" > "var/lib/dpkg/status.d/$package" || exit 1; \
        done \
-    && dpkg-query -s procps > /opt/ps-libs/var/lib/dpkg/status.d/procps \
-    && dpkg-query -s tini > /opt/ps-libs/var/lib/dpkg/status.d/tini
+    && dpkg-query -s procps > var/lib/dpkg/status.d/procps \
+    && dpkg-query -s tini > var/lib/dpkg/status.d/tini
+
+# Distroless ships libssl3t64. Use the same Debian security update as runtime,
+# including its engines, documentation and package checksums.
+WORKDIR /tmp
+RUN apt-get update \
+    && apt-get download "libssl3t64=$(dpkg-query -W -f='${Version}' libssl3t64)" \
+    && dpkg-deb --extract libssl3t64_*.deb /opt/distroless-files \
+    && cd /opt/distroless-files/var/lib/dpkg/status.d \
+    && dpkg-query -s libssl3t64 > libssl3t64 \
+    && dpkg-query --control-show libssl3t64 md5sums > libssl3t64.md5sums
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS distroless
 ARG TOOLFRAME_VERSION=0.8.4
@@ -81,7 +92,7 @@ LABEL org.opencontainers.image.source="https://github.com/toolframe/toolframe-co
 COPY --from=runtime /usr/local/bin/toolframe /usr/local/bin/uv /usr/local/bin/
 COPY --from=runtime /usr/bin/tini /usr/bin/tini
 COPY --from=runtime /usr/bin/ps /usr/bin/ps
-COPY --from=ps-dependencies /opt/ps-libs/ /
+COPY --from=distroless-dependencies /opt/distroless-files/ /
 COPY --from=runtime /usr/share/doc/ /usr/share/doc/
 COPY --from=runtime /usr/local/lib/toolframe/ /usr/local/lib/toolframe/
 COPY --from=runtime --chown=65532:65532 /opt/toolframe/ /opt/toolframe/

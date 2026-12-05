@@ -161,11 +161,13 @@ Interactive Dashboard checks and optional plugins need separate acceptance check
 ## Security checks and updates
 
 The standard build applies available Debian package upgrades before installing
-runtime tools. Both images remove setuid/setgid permissions from the copied
-runtime tools and run as an unprivileged user. The quick start drops all Linux
-capabilities and enables `no-new-privileges`; the container verification suite
-uses these same settings. Keep the host's default seccomp policy enabled. Host
-kernel updates and container-engine isolation remain the operator's responsibility.
+runtime tools. The Distroless build copies the same Debian `libssl3t64` package,
+including its OpenSSL engines and package inventory. Both images remove
+setuid/setgid permissions from the copied runtime tools and run as an
+unprivileged user. The quick start and the container verification suite drop
+all Linux capabilities and enable `no-new-privileges`. Keep the host's default
+seccomp policy enabled. Host kernel updates and container-engine isolation
+remain the operator's responsibility.
 
 Container CI scans the exact tested image with Trivy before uploading
 it. Publication fails for any Critical finding, any finding with a published
