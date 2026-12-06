@@ -1,7 +1,7 @@
 # Runtime preparation and uv selection
 
 The Toolframe executable prepares Python and package environments automatically.
-It reuses an installed **stable uv version `>=0.13.7,<0.14`** when available.
+It reuses an installed **stable uv version `>=0.12.1,<0.14`** when available.
 This runtime range is separate from the exact build-tool versions used by CI.
 
 ## Selecting uv
@@ -46,14 +46,19 @@ otherwise uses PATH; the built launcher owns version-range validation.
 Toolframe continues to request the exact Python 3.14.7 architecture. Reusing uv
 does not relax the Python requirement or change an existing package lock.
 
-The minimum uv version includes the Rustls 0.23.46 security fixes and Python
-3.14.7 in its download catalog. Older uv versions are outside this supported
-range. Automatic discovery skips them and installs the verified private copy;
-an explicit `--uv-path` or `TOOLFRAME_UV` must point to a supported version.
-uv can introduce breaking changes in a minor release, so later minor series
-require validation before being admitted. See the upstream
-[Python installation documentation](https://docs.astral.sh/uv/concepts/python-versions/#installing-a-python-version)
-and [versioning policy](https://docs.astral.sh/uv/reference/policies/versioning/).
+uv 0.12.1 introduced the per-package pre-release policy used to select stable
+plugin versions. For a new Core environment, uv 0.12.1 needs an installed
+CPython 3.14.7 or a custom download catalog that provides it. uv 0.12.2 was
+the first version to include that interpreter in its built-in catalog. If
+uv 0.12.1 on `PATH` cannot find the interpreter, the launcher tries the next
+candidate. An explicit selection reports which interpreter to install.
+An existing Core environment can reuse uv 0.12.1 immediately.
+
+External uv installations use the TLS libraries supplied by their distributor.
+The managed download pins uv 0.13.7 with the Rustls 0.23.46 fixes. Container
+images use a [separate source build](container.md#security-checks-and-updates).
+Toolframe validates new uv minor series before expanding its range because
+[uv permits breaking changes in minor releases](https://docs.astral.sh/uv/reference/policies/versioning/).
 
 `--offline` still searches the configured path and PATH before the private copy.
 It prevents a missing managed uv download and requires Python and package assets

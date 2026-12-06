@@ -21,8 +21,41 @@ permissions:
   contents: read
 
 jobs:
+  uv:
+    name: Build container uv (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Build and verify the native uv binary
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker buildx build --platform "linux/$ARCH" --target container-uv \
+            --output type=local,dest=build/container-uv .
+      - name: Share the verified binary and licenses with both image variants
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-uv-${{ matrix.arch }}
+          path: build/container-uv/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   build:
     name: ${{ matrix.variant }} (${{ matrix.arch }})
+    needs: uv
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -51,6 +84,11 @@ jobs:
         with:
           python-version: '3.14.7'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Download this platform's verified uv
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: container-uv-${{ matrix.arch }}
+          path: build/container-uv/
       - name: Read the version and registry namespace
         id: metadata
         env:
@@ -95,6 +133,7 @@ jobs:
         run: |
           docker buildx build --platform "linux/$ARCH" --target "$VARIANT" \
             --pull --no-cache-filter runtime \
+            --build-context container-uv=./build/container-uv \
             --build-arg "TOOLFRAME_VERSION=$VERSION" \
             --build-arg "TOOLFRAME_REVISION=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \

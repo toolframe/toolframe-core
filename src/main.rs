@@ -98,7 +98,6 @@ async fn main() -> Result<()> {
                 .join(".cache/toolframe")
         });
     fs::create_dir_all(&root)?;
-    let resolved = uv::resolve(uv_path.as_deref(), &root.join("uv"), offline).await?;
     let mut fingerprint = Sha256::new();
     let python_request = python_request(env::consts::OS, env::consts::ARCH)?;
     let postgres = env::var("TOOLFRAME_CORE_STATE_BACKEND").as_deref() == Ok("postgresql")
@@ -139,8 +138,16 @@ async fn main() -> Result<()> {
             bail!("Cannot lock bootstrap");
         }
     }
+    let needs_bootstrap = !environment.join(".ready").exists();
+    let resolved = uv::resolve(
+        uv_path.as_deref(),
+        &root.join("uv"),
+        offline,
+        needs_bootstrap.then_some(python_request.as_str()),
+    )
+    .await?;
     let companion_wheelhouse = companions::prepare(&root, wheelhouse.as_deref(), offline).await?;
-    if !environment.join(".ready").exists() {
+    if needs_bootstrap {
         if environment.exists() {
             fs::remove_dir_all(&environment)?;
         }
