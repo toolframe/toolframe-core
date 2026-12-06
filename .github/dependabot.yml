@@ -23,11 +23,6 @@ updates:
       container-sec:
         applies-to: security-updates
         patterns: ['*']
-    ignore:
-      # Container images require uv with the Rustls 0.23.46 fixes.
-      # Validate a new minor series before widening this range.
-      - dependency-name: astral-sh/uv
-        versions: ['<0.13.7', '>=0.14.0']
   - package-ecosystem: github-actions
     directory: /
     schedule:

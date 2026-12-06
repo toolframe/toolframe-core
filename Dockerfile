@@ -1,5 +1,43 @@
 # syntax=docker/dockerfile:1
-FROM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
+FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS uv-builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential cmake git pkg-config python3 \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo install --locked --version 0.7.8 cargo-auditable
+
+# uv 0.13.13, with the reqsign upgrade required for rsa 0.10.0.
+ADD --checksum=sha256:ec4663f2ec231ceac1d119093a5250d3652d7ae274b66f6e4231304f844b440b \
+    https://codeload.github.com/astral-sh/uv/tar.gz/f213d1e48907decaf429002021f5f8a0c282c074 /tmp/uv.tar.gz
+WORKDIR /src/uv
+RUN tar -xzf /tmp/uv.tar.gz --strip-components=1
+COPY containers/uv-rsa.patch /tmp/uv-rsa.patch
+RUN git apply /tmp/uv-rsa.patch
+ENV CARGO_PROFILE_RELEASE_LTO=false \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo auditable build --locked --release --package uv --bin uv \
+    && install -D -m 0755 target/release/uv /out/uv \
+    && cargo test --locked --release --package uv-auth --lib credentials::tests \
+    && rm -rf target
+RUN /out/uv --version \
+    && objcopy --dump-section .dep-v0=/tmp/uv-inventory /out/uv /tmp/inspected-uv \
+    && python3 - <<'PY'
+import json
+import zlib
+from pathlib import Path
+
+packages = json.loads(zlib.decompress(Path("/tmp/uv-inventory").read_bytes()))["packages"]
+for name, expected in {"uv": "0.13.13", "rsa": "0.10.0"}.items():
+    versions = {package["version"] for package in packages if package["name"] == name}
+    if versions != {expected}:
+        raise SystemExit(f"Expected {name} {expected} in the binary, found {sorted(versions)}")
+    print(f"Verified {name} {expected}")
+PY
+
+FROM scratch AS container-uv
+COPY --from=uv-builder /out/uv /uv
+COPY --from=uv-builder /src/uv/LICENSE-APACHE /src/uv/LICENSE-MIT /licenses/
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
@@ -19,7 +57,8 @@ RUN apt-get update \
     && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/nonroot nonroot \
     && install -d -o 65532 -g 65532 /data /opt/toolframe
-COPY --from=uv /uv /usr/local/bin/uv
+COPY --from=container-uv --chmod=0755 /uv /usr/local/bin/uv
+COPY --from=container-uv /licenses/ /usr/share/doc/uv/
 # prepare-container.py verifies the release checksums before staging these files.
 COPY build/container/${TARGETARCH}/toolframe /usr/local/bin/toolframe
 COPY build/container/${TARGETARCH}/LICENSE build/container/${TARGETARCH}/NOTICE /usr/share/doc/toolframe/

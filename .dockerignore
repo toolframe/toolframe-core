@@ -1,5 +1,7 @@
 **
 !Dockerfile
+!containers/
+!containers/uv-rsa.patch
 !scripts/
 !scripts/container-healthcheck.py
 !scripts/harden-container.py

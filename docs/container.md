@@ -45,10 +45,10 @@ follow the [network and access guidance](operations.md#lan-access).
 | `distroless` | Distroless image for the latest stable Core release. |
 
 Use a version tag for upgrades you control, or a digest to select exact image
-bytes. Version tags may be rebuilt for updated base images and dependencies;
-they are not immutable. Both variants use the same native release executable
-and Python/Core preparation path. Base images and uv are pinned by
-multi-platform digest in the Dockerfile.
+bytes. Version tags may be rebuilt for updated base images and dependencies.
+Both variants use the same native release executable, uv binary and Python/Core
+preparation path for each architecture. The Dockerfile pins the base images by
+multi-platform digest and verifies the upstream uv source archive by SHA-256.
 
 To use Distroless, replace the image in both quick-start commands with
 `ghcr.io/toolframe/toolframe:0.8.4-distroless`. It retains uv because Toolframe
@@ -186,13 +186,20 @@ days. These artifacts are inventories, not signed image attestations.
 CI downloads the pinned Trivy archive directly from GitHub Releases and checks
 its architecture-specific SHA-256 before running it.
 
-Dependabot checks Docker base/uv pins and GitHub Actions dependencies every
-Monday at 04:23 UTC. Update pull requests require review, all image checks and
-an explicit release or container-only publication run. Nothing auto-merges or
-auto-publishes. The uv update range follows the released launcher's compatibility
-contract; a new uv minor series needs a compatible launcher release. Also review
-the pinned Trivy version and the launcher's Python version when maintaining the
-image. CI refreshes the runtime build stage so Debian security upgrades can be
+The images build uv 0.13.13 with reqsign 0.21.0 and rsa 0.10.0. The
+[source patch](../containers/uv-rsa.patch) updates uv's Cargo lockfile and
+supplies the signing context required by reqsign for AWS, Azure and Google
+Cloud. The build runs uv's credential tests and verifies the uv and rsa
+versions embedded in the executable. CI builds uv once per architecture and
+uses those bytes for both variants. When upgrading uv, update the source
+pin and checksum in the Dockerfile and review the patch against the new
+lockfile. A new uv minor series needs a compatible launcher release.
+
+Dependabot checks Docker base images and GitHub Actions dependencies every
+Monday at 04:23 UTC. Updates require review, all image checks and an explicit
+release or container-only publication run. Also review the pinned Trivy
+version and the launcher's Python version when maintaining the image.
+CI refreshes the runtime build stage so Debian security upgrades can be
 picked up even when a base digest has not changed. For a local security rebuild,
 add `--pull --no-cache-filter runtime` to the Buildx command to avoid reusing an
 older package-install layer.
@@ -250,11 +257,11 @@ not automatically make a new container package public. Confirm an anonymous pull
 before sharing the quick start. Organization policies may restrict publication.
 
 Local pushes require credentials with package write access. Use Docker's
-password-stdin authentication or use the workflow; never put credentials in the
-Dockerfile or build context. The allowlisted `.dockerignore` sends only the
-verified executables, licenses, health probe and runtime hardening script to Docker.
+password-stdin authentication or use the workflow. Keep credentials out of the
+Dockerfile and build context. The allowlisted `.dockerignore` includes the uv
+patch, staged release artifacts, health probe and runtime hardening script.
 
 References: [GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry),
-[uv containers](https://docs.astral.sh/uv/guides/integration/docker/),
+[uv source release](https://github.com/astral-sh/uv/releases/tag/0.13.13),
 [Distroless](https://github.com/GoogleContainerTools/distroless), and
 [Tini](https://github.com/krallin/tini).

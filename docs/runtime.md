@@ -55,7 +55,8 @@ candidate. An explicit selection reports which interpreter to install.
 An existing Core environment can reuse uv 0.12.1 immediately.
 
 External uv installations use the TLS libraries supplied by their distributor.
-The managed download and container images pin uv with the Rustls 0.23.46 fixes.
+The managed download pins uv 0.13.7 with the Rustls 0.23.46 fixes. Container
+images use a [separate source build](container.md#security-checks-and-updates).
 Toolframe validates new uv minor series before expanding its range because
 [uv permits breaking changes in minor releases](https://docs.astral.sh/uv/reference/policies/versioning/).
 

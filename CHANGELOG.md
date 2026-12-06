@@ -10,6 +10,11 @@ For installation and platform support, see the [README](README.md).
   Core and plugins. See [runtime preparation](docs/runtime.md#python-and-offline-startup)
   for the Python requirement on uv 0.12.1.
 
+### Security
+
+- The container images use uv 0.13.13 with rsa 0.10.0, and the Distroless image
+  includes the same Debian OpenSSL security updates as the standard image.
+
 ## v0.8.4 — 2026-11-11
 
 ### Added
