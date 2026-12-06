@@ -2,18 +2,25 @@
 
 For installation and platform support, see the [README](README.md).
 
-## Unreleased
+## v0.8.5 — 2026-12-06
 
 ### Changed
 
-- The launcher reuses installed uv versions `>=0.12.1,<0.14` when preparing
-  Core and plugins. See [runtime preparation](docs/runtime.md#python-and-offline-startup)
-  for the Python requirement on uv 0.12.1.
+- The launcher reuses a stable uv on `PATH` in the range `>=0.12.1,<0.14`,
+  including when you start Toolframe with `uvx`.
 
 ### Security
 
-- The container images use uv 0.13.13 with rsa 0.10.0, and the Distroless image
-  includes the same Debian OpenSSL security updates as the standard image.
+- The standard and Distroless images ship uv 0.13.13 built with rsa 0.10.0
+  and include Debian's OpenSSL security updates.
+
+### Upgrade notes
+
+- On a fresh installation, uv 0.12.1 needs a local CPython 3.14.7 or a custom
+  download catalog that supplies it. uv 0.12.2 includes it in the built-in
+  catalog. See [runtime setup](docs/runtime.md#python-and-offline-startup).
+
+[Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.8.4...v0.8.5)
 
 ## v0.8.4 — 2026-11-11
 
