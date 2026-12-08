@@ -82,22 +82,22 @@ def test_serve_override_binds_and_records_endpoint_without_rewriting_toml(
     tmp_path, monkeypatch, capsys
 ):
     config = ConfigFile(tmp_path)
-    config.initialize()
+    config.initialize(port=0)
     before = config.path.read_bytes()
     bindings = []
 
-    async def serve(server):
-        bindings.append({"host": server.config.host})
-        app = server.config.app
-        async with app.router.lifespan_context(app):
-            endpoint = json.loads((tmp_path / ".toolframe/endpoint.json").read_text())
-            assert endpoint == {"host": "0.0.0.0", "port": 9876}
+    async def main_loop(server):
+        port = server.servers[0].sockets[0].getsockname()[1]
+        bindings.append((server.config.host, port))
+        endpoint = json.loads((tmp_path / ".toolframe/endpoint.json").read_text())
+        assert endpoint == {"host": "0.0.0.0", "port": port}
 
-    monkeypatch.setattr(cli.uvicorn.Server, "serve", serve)
+    monkeypatch.setattr(cli.uvicorn.Server, "main_loop", main_loop)
     assert cli.main(["--home", str(tmp_path), "serve", "--host", "0.0.0.0"]) == 0
-    assert bindings[0]["host"] == "0.0.0.0"
+    host, port = bindings[0]
+    assert host == "0.0.0.0" and port > 0
     assert config.path.read_bytes() == before
-    assert "Toolframe: http://127.0.0.1:9876" in capsys.readouterr().out
+    assert f"http://127.0.0.1:{port}" in capsys.readouterr().out.splitlines()
 
 
 async def test_runtime_override_survives_composition_refresh(tmp_path):

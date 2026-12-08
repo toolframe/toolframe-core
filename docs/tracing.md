@@ -78,9 +78,10 @@ automatically enabled.
 ## Export structured logs
 
 Plugins use `context.log` (or `self.log` on the base `Plugin`) for standard Python
-logging with plugin identity and function/call labels. Core and worker logs are
-locally formatted as JSON. To export them as well, retain the tracing setup above
-and add:
+logging with plugin identity and function/call labels. Workers and embedded Core
+hosts emit local JSON records. The foreground CLI formats Core events for the
+terminal, with routine lifecycle events visible under `--verbose`. To export
+structured records, add the following environment variables to the tracing setup.
 
 ```sh
 export OTEL_LOGS_EXPORTER=otlp

@@ -40,6 +40,21 @@ from .stores import RetainedStores
 from .web_access import WebAccess
 
 
+@contextlib.contextmanager
+def _plugin_error_context(plugin_id):
+    """Identify the failing member of a multi-plugin operation."""
+    try:
+        yield
+    except PluginError as error:
+        raise PluginError(
+            error.code, error.message, {**error.details, "plugin_id": plugin_id}
+        ) from error
+    except Exception as error:
+        raise PluginError(
+            "operation_failed", str(error), {"plugin_id": plugin_id}
+        ) from error
+
+
 @dataclass
 class Runtime:
     name: str
@@ -70,7 +85,7 @@ class Root:
 class Host:
     @classmethod
     async def create(
-        cls, home, *, scratch=False, listen_host=None, state_settings=None
+        cls, home, *, scratch=False, listen_host=None, state_settings=None, console=None
     ):
         host = cls()
         try:
@@ -80,6 +95,14 @@ class Host:
                 listen_host=listen_host,
                 state_settings=state_settings,
             )
+            host.console = console
+            if console is not None:
+                # Route local records to the foreground handler. The session's
+                # separate telemetry handler still receives the original records.
+                for handler in host.logging.handlers:
+                    if isinstance(handler, logging.StreamHandler):
+                        host.logging.logger.removeHandler(handler)
+                host.logging.logger.parent = console
             return host
         except BaseException:
             if getattr(host, "logging", None):
@@ -171,6 +194,7 @@ class Host:
         self.tasks = []
         self.closing = False
         self._closed = False
+        self.clean_shutdown = False
         self.scratch = scratch
         self.epoch = None
         self.publication = {}
@@ -193,6 +217,12 @@ class Host:
         self.gateway = compile_gateway(self.composition)
         self.operation_identities = {}
 
+    def write_endpoint(self, port):
+        atomic_write(
+            self.home / ".toolframe/endpoint.json",
+            json.dumps({"host": self.listen_host, "port": port}),
+        )
+
     async def start(self, *, apply=True, wait=True):
         previous_node = await self.state.meta("host_node")
         node = self.state.settings.node_id
@@ -206,15 +236,7 @@ class Host:
         (await self.state.set_meta("host_run", self.host_run))
         await self.state.set_meta("host_node", node)
         await self.manager.start()
-        atomic_write(
-            self.home / ".toolframe/endpoint.json",
-            json.dumps(
-                {
-                    "host": self.listen_host,
-                    "port": self.composition.application.port,
-                }
-            ),
-        )
+        self.write_endpoint(self.composition.application.port)
         if apply:
             operation = await self.submit("apply", {"startup": True})
             if wait:
@@ -364,6 +386,11 @@ class Host:
             self.logging.close()
             if self.tracing:
                 await asyncio.to_thread(self.tracing.shutdown)
+        self.clean_shutdown = clean
+        if not clean and self.console is not None:
+            self.console.error(
+                "Could not confirm worker cleanup or a clean Core journal."
+            )
 
     async def submit(self, action, params, *, idempotency=None, identity=None):
         if self.state.failed:
@@ -481,16 +508,31 @@ class Host:
                     if detail["code"] == "cancelled"
                     else "failed"
                 )
-                (
-                    await self.state.update_operation(
-                        identifier, status=status, error=self.redact(detail)
-                    )
+                detail = self.redact(detail)
+                await self.state.update_operation(
+                    identifier, status=status, error=detail
                 )
+                if self.console is not None and status != "cancelled":
+                    self._report_operation_failure(operation, detail)
             finally:
                 self.cancellations.discard(identifier)
                 self.operation_identities.pop(identifier, None)
                 if operation["request"].get("startup"):
                     self.starting = False
+
+    def _report_operation_failure(self, operation, error):
+        if error["code"] == "optional_provider_failed":
+            for plugin, reason in error["details"].items():
+                self.console.error("%s  failed · %s", plugin, reason)
+            return
+        plugin = error["details"].get("plugin_id") or operation["target"]
+        action = "Startup" if operation["request"].get("startup") else operation["kind"]
+        self.console.error(
+            "%s failed · %s",
+            action,
+            error["message"],
+            extra={"toolframe.target.plugin.id": plugin},
+        )
 
     async def refresh(self):
         composition, revision = self.config.read()
@@ -815,11 +857,12 @@ class Host:
                 self.check_cancel(operation)
                 (await self.state.stopped(member, False))
                 if request.enabled:
-                    proposed[member] = (
-                        (await self.state.candidate(approved["candidates"][member]))
-                        if approved
-                        else await self._prepare(member, operation, installed=True)
-                    )
+                    with _plugin_error_context(member):
+                        proposed[member] = (
+                            (await self.state.candidate(approved["candidates"][member]))
+                            if approved
+                            else await self._prepare(member, operation, installed=True)
+                        )
             changed = {
                 member
                 for member in proposed.keys() | self.graph.candidates.keys()
@@ -1286,7 +1329,7 @@ class Host:
             if not self.state.failed:
                 await self.record(runtime, "stopped")
 
-    async def record(self, runtime, state):
+    async def record(self, runtime, state, *, error_type=None):
         (
             await self.state.runtime(
                 runtime.name,
@@ -1309,6 +1352,7 @@ class Host:
                     "toolframe.target.plugin.id": runtime.name,
                     "toolframe.target.generation": runtime.generation,
                     "toolframe.plugin.state": state,
+                    **({"error.type": error_type} if error_type else {}),
                 },
             )
             runtime._logged_state = state
@@ -1320,14 +1364,25 @@ class Host:
             missing = tuple(
                 f"missing:{name}:{service}" for service in self.graph.missing[name]
             )
+
+            async def setup(context, name=name):
+                with _plugin_error_context(name):
+                    return await self._activate(name, context)
+
             try:
                 await self.manager.register(
                     CordisPlugin(
                         name=name,
-                        setup=lambda context, name=name: self._activate(name, context),
+                        setup=setup,
                         requires=tuple(self.graph.dependencies[name]) + missing,
                     )
                 )
+                if missing and self.console is not None:
+                    self.console.warning(
+                        "%s  blocked · missing %s",
+                        name,
+                        ", ".join(self.graph.missing[name]),
+                    )
             except Exception as error:
                 if (
                     self.graph.definitions[name].provider_kind
@@ -2406,7 +2461,7 @@ class Host:
                 home / "toolframe.toml", tomlkit.dumps(composition.model_dump())
             )
             scratch = await Host.create(
-                home, scratch=True, state_settings=StateSettings()
+                home, scratch=True, state_settings=StateSettings(), console=self.console
             )
             cloned = copy.deepcopy(proposed)
             for item in cloned.values():
@@ -2492,6 +2547,9 @@ class Host:
                                 await self.record(
                                     self.runtimes[member],
                                     "failed" if member == name else "blocked",
+                                    error_type="health_check_failed"
+                                    if member == name
+                                    else None,
                                 )
                             )
                     self.health_publication_pending = True
@@ -2538,7 +2596,9 @@ class Host:
                         }
                         (
                             await self.record(
-                                runtime, "failed" if name in failed else "blocked"
+                                runtime,
+                                "failed" if name in failed else "blocked",
+                                error_type="worker_exited" if name in failed else None,
                             )
                         )
                 await self.publish()

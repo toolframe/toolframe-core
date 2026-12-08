@@ -21,6 +21,7 @@ from test_host import fixture_source, operate
 
 from toolframe_core.api import create_app
 from toolframe_core.config import ConfigFile, atomic_write
+from toolframe_core.foreground import console_logging
 from toolframe_core.host import Host, Runtime
 
 
@@ -263,6 +264,41 @@ async def test_health_refresh_logs_only_real_state_transitions(
         "active",
     ]
     assert not collector.logs
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+async def test_foreground_verbosity_preserves_exported_state_records(
+    tmp_path, monkeypatch, collector, capsys, verbose
+):
+    monkeypatch.setenv("TOOLFRAME_TRACING_ENABLED", "true")
+    monkeypatch.setenv("OTEL_LOGS_EXPORTER", "otlp")
+    ConfigFile(tmp_path).initialize()
+    with console_logging(verbose) as console:
+        host = await Host.create(tmp_path, console=console)
+        runtime = Runtime("example", "generation", {"id": "candidate"})
+        try:
+            await host.record(runtime, "active")
+            await host.record(runtime, "failed", error_type="worker_exited")
+            host.log.warning("Store unavailable")
+        finally:
+            await host.close()
+    lines = capsys.readouterr().err.splitlines()
+    assert ("INFO  example  active" in lines) == verbose
+    assert "ERROR  example  failed · worker exited" in lines
+    assert "WARN  Store unavailable" in lines
+    events = [
+        record
+        for batch in collector.logs
+        for resource in batch.resource_logs
+        for scope in resource.scope_logs
+        for record in scope.log_records
+    ]
+    assert [event.body.string_value for event in events] == [
+        "Plugin state changed",
+        "Plugin state changed",
+        "Store unavailable",
+    ]
+    assert [event.severity_text for event in events[:2]] == ["INFO", "INFO"]
 
 
 async def test_context_logs_are_opt_in_correlated_and_isolated(

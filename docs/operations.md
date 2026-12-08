@@ -94,10 +94,22 @@ routine restart does not require a project-specific startup script or repeat set
 Native runtime downloads on a fresh machine are described in the
 [runtime guide](runtime.md).
 
-Startup prints the selected home, configuration path, application identity and
-Core version. Run `toolframe status --check` from that home to verify application
-readiness, then check the intended page or client. A listening management server
-does not by itself mean the business application is ready.
+Once Core is listening, the terminal shows the application name, Core version,
+local URL and an alphabetical list of plugin IDs enabled in `toolframe.toml`.
+Plugins start in the background. Run `toolframe status --check` from the
+application home to check readiness.
+
+The foreground stream shows warnings, errors and plugin failures. Use
+`toolframe -v` or `toolframe serve --verbose` to include server and plugin
+lifecycle events on stderr. Both commands accept either flag. The detailed
+startup summary also includes the application ID, home, configuration path,
+listen address and management token file path. Interactive terminals use
+color. Set `NO_COLOR` to request plain text. Pipes and files receive plain text
+automatically.
+
+Press Ctrl+C once to stop. Core prints `Stopping…`, drains the workers, closes
+its state and prints `Stopped.` when shutdown completes. A clean stop exits
+with status 0.
 
 Starting from a directory without `toolframe.toml` or an existing local Core
 journal fails with `application_not_initialized` (exit 2), before creating app

@@ -185,7 +185,7 @@ while pathlib.Path(f'/proc/{orphan}').exists():
         text = logs.stdout + logs.stderr
         args.output.with_suffix(f".{label}.log").write_text(text)
         assert state["ExitCode"] in (0, 143), state
-        assert "Application shutdown complete." in text
+        assert "Stopped." in text.splitlines()
         report[label + "_stop_seconds"] = round(time.monotonic() - start, 2)
         report[label + "_exit_code"] = state["ExitCode"]
         docker("rm", container)
