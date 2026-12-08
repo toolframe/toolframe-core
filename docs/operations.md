@@ -99,13 +99,9 @@ local URL and an alphabetical list of plugin IDs enabled in `toolframe.toml`.
 Plugins start in the background. Run `toolframe status --check` from the
 application home to check readiness.
 
-The foreground stream shows warnings, errors and plugin failures. Use
-`toolframe -v` or `toolframe serve --verbose` to include server and plugin
-lifecycle events on stderr. Both commands accept either flag. The detailed
-startup summary also includes the application ID, home, configuration path,
-listen address and management token file path. Interactive terminals use
-color. Set `NO_COLOR` to request plain text. Pipes and files receive plain text
-automatically.
+The foreground stream shows warnings, errors and plugin failures on stderr.
+Interactive terminals use color. Set `NO_COLOR` to request plain text. Pipes
+and files receive plain text automatically.
 
 Press Ctrl+C once to stop. Core prints `Stopping…`, drains the workers, closes
 its state and prints `Stopped.` when shutdown completes. A clean stop exits

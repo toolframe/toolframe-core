@@ -80,7 +80,7 @@ automatically enabled.
 Plugins use `context.log` (or `self.log` on the base `Plugin`) for standard Python
 logging with plugin identity and function/call labels. Workers and embedded Core
 hosts emit local JSON records. The foreground CLI formats Core events for the
-terminal, with routine lifecycle events visible under `--verbose`. To export
+terminal and displays warnings, errors and plugin failures. To export
 structured records, add the following environment variables to the tracing setup.
 
 ```sh

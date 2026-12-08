@@ -266,14 +266,13 @@ async def test_health_refresh_logs_only_real_state_transitions(
     assert not collector.logs
 
 
-@pytest.mark.parametrize("verbose", [False, True])
-async def test_foreground_verbosity_preserves_exported_state_records(
-    tmp_path, monkeypatch, collector, capsys, verbose
+async def test_quiet_foreground_preserves_exported_state_records(
+    tmp_path, monkeypatch, collector, capsys
 ):
     monkeypatch.setenv("TOOLFRAME_TRACING_ENABLED", "true")
     monkeypatch.setenv("OTEL_LOGS_EXPORTER", "otlp")
     ConfigFile(tmp_path).initialize()
-    with console_logging(verbose) as console:
+    with console_logging() as console:
         host = await Host.create(tmp_path, console=console)
         runtime = Runtime("example", "generation", {"id": "candidate"})
         try:
@@ -283,7 +282,7 @@ async def test_foreground_verbosity_preserves_exported_state_records(
         finally:
             await host.close()
     lines = capsys.readouterr().err.splitlines()
-    assert ("INFO  example  active" in lines) == verbose
+    assert "INFO  example  active" not in lines
     assert "ERROR  example  failed · worker exited" in lines
     assert "WARN  Store unavailable" in lines
     events = [

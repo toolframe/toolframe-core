@@ -44,13 +44,12 @@ class ConsoleFormatter(logging.Formatter):
 
 
 @contextmanager
-def console_logging(verbose):
-    threshold = logging.INFO if verbose else logging.WARNING
+def console_logging():
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(ConsoleFormatter())
     handler.addFilter(
         lambda record: (
-            record.levelno >= threshold
+            record.levelno >= logging.WARNING
             or record.__dict__.get("toolframe.plugin.state") in _PROBLEMS
         )
     )
@@ -63,7 +62,7 @@ def console_logging(verbose):
         server_log.propagate,
     )
     server_log.handlers = [handler]
-    server_log.setLevel(threshold)
+    server_log.setLevel(logging.WARNING)
     server_log.propagate = False
     try:
         yield console
@@ -74,7 +73,7 @@ def console_logging(verbose):
         handler.close()
 
 
-def print_startup(control, port, verbose):
+def print_startup(control, port):
     application = control.composition.application
     host = control.listen_host
     plugins = sorted(
@@ -88,27 +87,15 @@ def print_startup(control, port, verbose):
         f"{_style(application.name, 1, sys.stdout)} · Toolframe Core {__version__}",
         _style(url, 36, sys.stdout),
         f"Enabled plugins  {enabled}",
+        "Ctrl+C to stop",
     ]
-    if verbose:
-        lines.extend(
-            (
-                f"Application ID   {application.id}",
-                f"Application home {control.home}",
-                f"Configuration    {control.config.path}",
-                f"Listening on     {http_url(host, port)}",
-                f"Management token {control.home / '.toolframe/management.token'}",
-                "Readiness        toolframe status --check",
-            )
-        )
-    lines.append("Ctrl+C to stop")
     print("\n".join(lines), flush=True)
 
 
 class ForegroundServer(uvicorn.Server):
-    def __init__(self, config, control, verbose):
+    def __init__(self, config, control):
         super().__init__(config)
         self.control = control
-        self.verbose = verbose
 
     async def startup(self, sockets=None):
         await super().startup(sockets=sockets)
@@ -117,7 +104,7 @@ class ForegroundServer(uvicorn.Server):
             if not port:
                 port = self.servers[0].sockets[0].getsockname()[1]
                 self.control.write_endpoint(port)
-            print_startup(self.control, port, self.verbose)
+            print_startup(self.control, port)
 
     def handle_exit(self, sig, frame):
         if not self.should_exit:

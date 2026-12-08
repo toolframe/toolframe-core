@@ -30,16 +30,6 @@ def _add_json_option(command):
     )
 
 
-def _add_verbose_option(command):
-    command.add_argument(
-        "-v",
-        "--verbose",
-        action="store_true",
-        default=argparse.SUPPRESS,
-        help="Show detailed foreground server and plugin lifecycle logs",
-    )
-
-
 def _add_no_wait(command):
     command.add_argument("--no-wait", action="store_true")
 
@@ -66,8 +56,7 @@ def parser():
         help="Application directory containing toolframe.toml; defaults to the current directory",
     )
     _add_json_option(result)
-    _add_verbose_option(result)
-    commands = result.add_subparsers(dest="command")
+    commands = result.add_subparsers(dest="command", required=True)
 
     initialize = commands.add_parser("init")
     _add_json_option(initialize)
@@ -98,7 +87,6 @@ def parser():
 
     serve = commands.add_parser("serve")
     _add_json_option(serve)
-    _add_verbose_option(serve)
     serve.add_argument(
         "--host",
         type=bind_host,
@@ -527,24 +515,22 @@ def _require_application_home(config):
     )
 
 
-def _serve(config, *, listen_host=None, verbose=False):
+def _serve(config, *, listen_host=None):
     try:
-        return asyncio.run(
-            _serve_async(config, listen_host=listen_host, verbose=verbose)
-        )
+        return asyncio.run(_serve_async(config, listen_host=listen_host))
     except KeyboardInterrupt:
         # An interrupt before the server takes ownership, or a forced second one.
         return 130
 
 
-async def _serve_async(config, *, listen_host=None, verbose=False):
+async def _serve_async(config, *, listen_host=None):
     # Host owns the invalid-config fallback and is the only host constructed by
     # the CLI. Its application is therefore the source of the listen address.
     from .api import create_app
     from .foreground import ForegroundServer, console_logging
     from .host import Host
 
-    with console_logging(verbose) as console:
+    with console_logging() as console:
         control = await Host.create(
             config.home, listen_host=listen_host, console=console
         )
@@ -566,7 +552,6 @@ async def _serve_async(config, *, listen_host=None, verbose=False):
                     proxy_headers=False,
                 ),
                 control,
-                verbose,
             )
             await server.serve()
             return 0 if server.stopped_cleanly else 4
@@ -734,12 +719,9 @@ def run(arguments):
         _require_application_home(config)
         from .skills import installation_message
 
-        verbose = getattr(arguments, "verbose", False)
         try:
             skill = _install_skill(arguments, config.home, upgrade_only=True)
-            if skill["status"] == "preserved" or (
-                verbose and skill["status"] != "unchanged"
-            ):
+            if skill["status"] == "preserved":
                 print(installation_message(skill), file=sys.stderr)
         except (OSError, ValueError, PluginError) as error:
             # Authoring guidance must not prevent management and recovery startup.
@@ -747,7 +729,7 @@ def run(arguments):
                 f"Skill refresh skipped: {error}. Use skill install to retry.",
                 file=sys.stderr,
             )
-        return _serve(config, listen_host=arguments.host, verbose=verbose)
+        return _serve(config, listen_host=arguments.host)
 
     base = _base_url(config)
     token = management_token(config.home)
@@ -861,13 +843,6 @@ def main(argv=None):
     try:
         cli = parser()
         arguments = cli.parse_args(argv)
-        if arguments.command is None:
-            if not getattr(arguments, "verbose", False):
-                cli.error("the following arguments are required: command")
-            arguments.command = "serve"
-            arguments.host = None
-        elif getattr(arguments, "verbose", False) and arguments.command != "serve":
-            cli.error("--verbose is available when serving an application")
         return run(arguments)
     except (PluginError, httpx.HTTPError, OSError, ValueError) as error:
         value = _failure_payload(error)

@@ -48,9 +48,8 @@ def test_uninitialized_explicit_home_is_not_created(tmp_path, monkeypatch, capsy
 
 
 @pytest.mark.parametrize("explicit_home", [False, True])
-@pytest.mark.parametrize("verbose", [False, True])
-def test_startup_identifies_selected_home_and_configuration(
-    tmp_path, monkeypatch, capsys, explicit_home, verbose
+def test_startup_summarizes_selected_application(
+    tmp_path, monkeypatch, capsys, explicit_home
 ):
     monkeypatch.chdir(tmp_path)
     home = tmp_path / "chosen app 中文" if explicit_home else tmp_path
@@ -64,8 +63,6 @@ def test_startup_identifies_selected_home_and_configuration(
 
     monkeypatch.setattr(cli.uvicorn.Server, "main_loop", main_loop)
     arguments = ["--home", str(home), "serve"] if explicit_home else ["serve"]
-    if verbose:
-        arguments.append("--verbose")
     assert cli.main(arguments) == 0
     (port,) = observed
     output = capsys.readouterr()
@@ -74,11 +71,9 @@ def test_startup_identifies_selected_home_and_configuration(
         f"http://127.0.0.1:{port}",
         "Enabled plugins  none",
     ]
-    assert ("Application home " + str(home) in output.out) == verbose
-    assert (str(config.path) in output.out) == verbose
-    assert (application.id in output.out) == verbose
-    assert ("status --check" in output.out) == verbose
-    assert ("Started server process" in output.err) == verbose
+    assert str(config.path) not in output.out
+    assert application.id not in output.out
+    assert "Started server process" not in output.err
     assert "\x1b[" not in output.out + output.err
     assert "Application not ready" not in output.err
     assert config.path.read_bytes() == original
@@ -113,10 +108,10 @@ def test_existing_application_keeps_management_recovery(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli.uvicorn.Server, "main_loop", main_loop)
-    assert cli.main(["serve", "-v"]) == 0
+    assert cli.main(["serve"]) == 0
     output = capsys.readouterr()
     assert observed == [True]
-    assert application.id in output.out
+    assert application.name in output.out
     assert "Enabled plugins  unavailable" in output.out
     assert "Application not ready" in output.err
     assert "management recovery" in output.err.lower()
@@ -143,24 +138,19 @@ def test_explicit_remote_journal_can_recover_without_local_config(
 @pytest.mark.parametrize(
     "args", [["-v"], ["--verbose"], ["serve", "-v"], ["serve", "--verbose"]]
 )
-def test_verbose_entry_points(tmp_path, monkeypatch, args):
-    ConfigFile(tmp_path).initialize()
-    calls = []
-    monkeypatch.setattr(
-        cli, "_serve", lambda config, **options: calls.append(options) or 0
-    )
-    assert cli.main(["--home", str(tmp_path), *args]) == 0
-    assert calls == [{"listen_host": None, "verbose": True}]
+def test_verbose_flags_are_rejected(args):
+    with pytest.raises(SystemExit) as failure:
+        cli.parser().parse_args(args)
+    assert failure.value.code == 2
 
 
-@pytest.mark.parametrize("args", [["serve"], ["-v"]])
-async def test_sigint_stops_after_cleanup_without_traceback(tmp_path, args):
+async def test_sigint_stops_after_cleanup_without_traceback(tmp_path):
     ConfigFile(tmp_path).initialize(name="Console test", port=0)
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
         "toolframe_core.cli",
-        *args,
+        "serve",
         cwd=tmp_path,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -174,7 +164,7 @@ async def test_sigint_stops_after_cleanup_without_traceback(tmp_path, args):
         assert b"Enabled plugins  none" in summary
         assert stopped.decode().splitlines() == ["Stopping…", "Stopped."]
         assert b"Traceback" not in errors and b"KeyboardInterrupt" not in errors
-        assert (b"Started server process" in errors) == (args == ["-v"])
+        assert b"Started server process" not in errors
         assert b"\x1b[" not in summary + stopped + errors
         host = await Host.create(tmp_path)
         await host.close()
@@ -245,7 +235,7 @@ async def test_activation_error_identifies_the_worker_in_quiet_mode(tmp_path, ca
     config.put_plugin(
         "fragile", PluginRequest(source=str(source), enabled=True), config.revision
     )
-    with console_logging(False) as console:
+    with console_logging() as console:
         host = await Host.create(config.home, console=console)
         try:
             await host.start()
@@ -283,8 +273,8 @@ def test_color_follows_each_stream_and_no_color(
         monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: out_tty)
     monkeypatch.setattr(sys.stderr, "isatty", lambda: err_tty)
-    print_startup(control, 9876, False)
-    with console_logging(False) as log:
+    print_startup(control, 9876)
+    with console_logging() as log:
         log.warning("warning message")
         log.error("error message")
     output = capsys.readouterr()
