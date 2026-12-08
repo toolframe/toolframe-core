@@ -1,8 +1,6 @@
 name: Pull request policy
 
 on:
-  workflow_call:
-  # Keep a stable required check for title edits without repeating native CI.
   pull_request:
     types: [opened, synchronize, reopened, edited]
 
@@ -10,22 +8,26 @@ permissions:
   contents: read
   pull-requests: read
 
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
-  commit-policy:
+  title:
     name: PR policy
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14.7'
-      - uses: commit-check/commit-check-action@382788bc42fde36f387a6b62210c8a4a29c24f07 # commit-check 2.18.3
+      - name: Check the pull request title
+        uses: commit-check/commit-check-action@382788bc42fde36f387a6b62210c8a4a29c24f07 # commit-check 2.18.3
         with:
-          message: true
+          message: false
           branch: false
           pr-title: true
           pr-comments: false

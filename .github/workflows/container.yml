@@ -10,10 +10,22 @@ on:
         description: Use validated launcher and Core artifacts from this workflow run
         type: boolean
         default: false
+      full_acceptance:
+        description: Run the complete application scenario on all four images
+        type: boolean
+        default: true
+      rebuild_uv:
+        description: Recompile the container uv even when a verified build is cached
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       publish:
         description: Publish both tested variants to GHCR
+        type: boolean
+        default: false
+      rebuild_uv:
+        description: Recompile the container uv even when a verified build is cached
         type: boolean
         default: false
 
@@ -22,7 +34,7 @@ permissions:
 
 jobs:
   uv:
-    name: Build container uv (${{ matrix.arch }})
+    name: Prepare container uv (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -37,13 +49,69 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
-      - name: Build and verify the native uv binary
+      - name: Stage all inputs to the uv builder
+        run: |
+          mkdir -p build/uv-inputs/containers
+          awk '/^FROM [^ ]+ AS runtime$/ { found=1; exit } { print } END { if (!found) exit 1 }' \
+            Dockerfile > build/uv-inputs/Dockerfile
+          cp .dockerignore build/uv-inputs/
+          cp containers/uv-rsa.patch containers/verify-uv.py build/uv-inputs/containers/
+      - name: Identify the native build recipe
+        id: recipe
         env:
           ARCH: ${{ matrix.arch }}
+          GENERATION: ${{ vars.TOOLFRAME_UV_CACHE_GENERATION || '1' }}
+          RECIPE: ${{ hashFiles('build/uv-inputs/**', '.dockerignore', '.github/workflows/container.yml') }}
         run: |
+          test -n "$RECIPE"
+          echo "key=container-uv-$ARCH-$GENERATION-$RECIPE" >> "$GITHUB_OUTPUT"
+      - name: Restore this architecture's exact uv build
+        id: cache
+        if: ${{ !inputs.rebuild_uv }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/container-uv
+          key: ${{ steps.recipe.outputs.key }}
+      - name: Verify cached checksums, recipe and native dependency inventory
+        id: reuse
+        if: steps.cache.outcome == 'success' && steps.cache.outputs.cache-hit == 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+          RECIPE_KEY: ${{ steps.recipe.outputs.key }}
+        run: |
+          set -o pipefail
+          if (cd build/container-uv && test "$(cat recipe)" = "$RECIPE_KEY" &&
+              sha256sum uv licenses/LICENSE-APACHE licenses/LICENSE-MIT | cmp -s - SHA256SUMS &&
+              python3 ../../containers/verify-uv.py uv "$ARCH"); then
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Cached uv failed verification. Building a fresh binary."
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        if: steps.reuse.outputs.reused != 'true'
+      - name: Build and verify the native uv binary
+        if: steps.reuse.outputs.reused != 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+          RECIPE_KEY: ${{ steps.recipe.outputs.key }}
+        run: |
+          rm -rf build/container-uv
           docker buildx build --platform "linux/$ARCH" --target container-uv \
-            --output type=local,dest=build/container-uv .
+            --output type=local,dest=build/container-uv build/uv-inputs
+          cd build/container-uv
+          printf '%s\n' "$RECIPE_KEY" > recipe
+          sha256sum uv licenses/LICENSE-APACHE licenses/LICENSE-MIT > SHA256SUMS
+      - name: Save the verified build from the default branch
+        if: >-
+          steps.cache.outputs.cache-hit != 'true' && !inputs.rebuild_uv &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/container-uv
+          key: ${{ steps.recipe.outputs.key }}
       - name: Share the verified binary and licenses with both image variants
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -142,9 +210,12 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
           VARIANT: ${{ matrix.variant }}
+          FULL: ${{ inputs.publish || inputs.full_acceptance || github.event_name == 'workflow_dispatch' || (matrix.variant == 'distroless' && matrix.arch == 'amd64') }}
         run: |
+          scope=smoke
+          if [ "$FULL" = true ]; then scope=full; fi
           python scripts/verify-container.py --image toolframe-check:local \
-            --variant "$VARIANT" --platform "linux/$ARCH" \
+            --variant "$VARIANT" --platform "linux/$ARCH" --scope "$scope" \
             --output build/container-verification.json
       - name: Save verification evidence
         if: always()

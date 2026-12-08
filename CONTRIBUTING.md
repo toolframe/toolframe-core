@@ -17,8 +17,8 @@ The `pre-commit` hook checks the branch name, Python lint, and formatting. The
 they do not rewrite a commit's contents. Fix lint and formatting explicitly:
 
 ```sh
-uvx ruff==0.16.8 check --fix src tests scripts/build-launcher.py scripts/verify-release.py scripts/verify-skill.py scripts/verify-scaffold.py scripts/check-authoring-catalog.py scripts/ci scripts/check_branch_name.py
-uvx ruff==0.16.8 format src tests scripts/build-launcher.py scripts/verify-release.py scripts/verify-skill.py scripts/verify-scaffold.py scripts/check-authoring-catalog.py scripts/ci scripts/check_branch_name.py
+uvx ruff==0.16.8 check --fix src tests scripts/build-launcher.py scripts/verify-release.py scripts/verify-skill.py scripts/verify-scaffold.py scripts/verification_workspace.py scripts/check-authoring-catalog.py scripts/ci scripts/check_branch_name.py
+uvx ruff==0.16.8 format src tests scripts/build-launcher.py scripts/verify-release.py scripts/verify-skill.py scripts/verify-scaffold.py scripts/verification_workspace.py scripts/check-authoring-catalog.py scripts/ci scripts/check_branch_name.py
 prek run --all-files
 ```
 
@@ -42,6 +42,6 @@ Commits with its default subject length of 5–80 characters. Pull requests chec
 their commits and title so the title can be used for a Conventional Commit when
 squash merging.
 
-Local hooks can be bypassed. Configure `CI result` and the standalone `PR policy`
-as required status checks to enforce source validation and PR title/commit policy.
+Require `CI result` for source validation and commit messages, and `PR policy`
+for the current pull request title.
 The [CI guide](docs/ci.md) describes their triggers and gating behavior.

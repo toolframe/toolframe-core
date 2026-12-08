@@ -22,11 +22,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  policy:
+    name: Source policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      container_scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.7'
+      - name: Check the source branch or selected release tag
+        env:
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            python scripts/ci/check-release.py --ref "$GITHUB_REF"
+          else
+            python scripts/check_branch_name.py "$BRANCH_NAME"
+          fi
+      - name: Check pull request commit messages
+        if: github.event_name == 'pull_request'
+        uses: commit-check/commit-check-action@382788bc42fde36f387a6b62210c8a4a29c24f07 # commit-check 2.18.3
+        with:
+          message: true
+          branch: false
+          pr-title: false
+          pr-comments: false
+      - name: Select container checks for the tested revision
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          scope=$(python scripts/ci/container_scope.py "$BASE_SHA" "$GITHUB_SHA")
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+
   quality:
     uses: ./.github/workflows/quality.yml
 
   validate:
-    needs: quality
+    needs: [policy, quality]
     uses: ./.github/workflows/validate.yml
     with:
       reuse-stage: ${{ github.ref == 'refs/heads/main' && 'main' || 'none' }}
@@ -34,18 +73,21 @@ jobs:
     secrets: inherit
 
   containers:
-    needs: validate
+    needs: [policy, validate]
+    if: needs.policy.outputs.container_scope != 'docs'
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/container.yml
     with:
       release_artifacts: true
+      full_acceptance: ${{ needs.policy.outputs.container_scope != 'representative' }}
+      rebuild_uv: ${{ inputs.rebuild || false }}
 
   result:
     name: CI result
     if: always()
-    needs: [quality, validate, containers]
+    needs: [policy, quality, validate, containers]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -53,12 +95,17 @@ jobs:
       # validation job must not turn a failed prerequisite into a green check.
       - name: Require successful checks and validation
         env:
+          POLICY_RESULT: ${{ needs.policy.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           VALIDATE_RESULT: ${{ needs.validate.result }}
           CONTAINERS_RESULT: ${{ needs.containers.result }}
+          CONTAINER_SCOPE: ${{ needs.policy.outputs.container_scope }}
         run: |
-          echo "Quality: $QUALITY_RESULT; validation: $VALIDATE_RESULT"
-          echo "Containers: $CONTAINERS_RESULT"
+          test "$POLICY_RESULT" = success
           test "$QUALITY_RESULT" = success
           test "$VALIDATE_RESULT" = success
-          test "$CONTAINERS_RESULT" = success
+          case "$CONTAINER_SCOPE" in
+            docs) test "$CONTAINERS_RESULT" = skipped ;;
+            representative|full) test "$CONTAINERS_RESULT" = success ;;
+            *) exit 1 ;;
+          esac

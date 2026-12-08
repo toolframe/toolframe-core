@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS uv-builder
+ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential cmake git pkg-config python3 \
     && rm -rf /var/lib/apt/lists/*
@@ -20,20 +21,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && install -D -m 0755 target/release/uv /out/uv \
     && cargo test --locked --release --package uv-auth --lib credentials::tests \
     && rm -rf target
-RUN /out/uv --version \
-    && objcopy --dump-section .dep-v0=/tmp/uv-inventory /out/uv /tmp/inspected-uv \
-    && python3 - <<'PY'
-import json
-import zlib
-from pathlib import Path
-
-packages = json.loads(zlib.decompress(Path("/tmp/uv-inventory").read_bytes()))["packages"]
-for name, expected in {"uv": "0.13.13", "rsa": "0.10.0"}.items():
-    versions = {package["version"] for package in packages if package["name"] == name}
-    if versions != {expected}:
-        raise SystemExit(f"Expected {name} {expected} in the binary, found {sorted(versions)}")
-    print(f"Verified {name} {expected}")
-PY
+COPY containers/verify-uv.py /tmp/verify-uv.py
+RUN /out/uv --version && python3 /tmp/verify-uv.py /out/uv "$TARGETARCH"
 
 FROM scratch AS container-uv
 COPY --from=uv-builder /out/uv /uv

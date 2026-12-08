@@ -35,9 +35,6 @@ jobs:
 
   quality:
     needs: release-tag
-    permissions:
-      contents: read
-      pull-requests: read
     uses: ./.github/workflows/quality.yml
 
   validate:
@@ -233,3 +230,5 @@ jobs:
     with:
       publish: true
       release_artifacts: true
+      full_acceptance: true
+      rebuild_uv: ${{ inputs.rebuild }}

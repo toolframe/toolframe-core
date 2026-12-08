@@ -45,11 +45,9 @@ jobs:
           version: '0.13.7'
           enable-cache: false
       - name: Install the Rust toolchain
-        run: rustup toolchain install 1.94.1 --profile minimal --component rustfmt
+        run: rustup toolchain install 1.94.1 --profile minimal
       - name: Verify the launcher source
-        run: |
-          cargo +1.94.1 fmt --check
-          cargo +1.94.1 test --locked
+        run: cargo +1.94.1 test --locked
       - name: Prepare native sources and acceptance dependencies
         run: >-
           python scripts/ci/prepare-launcher.py --target "$TOOLFRAME_TARGET"

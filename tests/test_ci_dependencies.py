@@ -40,7 +40,8 @@ def test_validation_preserves_evidence_and_retires_only_successful_scratch(
     monkeypatch.setattr(validation, "snapshot_core", lambda destination: None)
     monkeypatch.setattr(validation, "prepare_siblings", lambda *args: None)
 
-    def check(root, core, destination, environment):
+    def check(root, core, destination, environment, *, skip_lint):
+        assert not skip_lint
         (destination / "pytest.xml").write_text("<testsuite/>")
         (root / "check.log").write_text("diagnostics")
         if fail:

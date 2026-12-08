@@ -2,8 +2,8 @@
 
 Ordinary CI validates Python distributions, PostgreSQL integration and four native
 launcher wheels, or promotes the matching successful validation bundle.
-It then builds, exercises and scans both container variants on both Linux
-architectures using that run's validated launcher and Core wheel.
+When images are in scope, it builds and scans both container variants on both
+Linux architectures using that run's validated launcher and Core wheel.
 Publication is a separate manual workflow described in [releasing](releasing.md).
 
 ## Validation workflows
@@ -14,11 +14,12 @@ the PR. Before opening a PR, use manual dispatch when remote validation is neede
 Release tags are checked by `publish.yml`, which promotes successful main CI
 artifacts for that exact commit or runs complete validation when reuse is unavailable.
 
-Branch policy, lint, formatting and applicable PR commit/title checks must pass
-in `quality.yml` before `validate.yml` can start. Publication applies the same
-quality gate after checking its release tag. Quality checks run even when an
-existing validation bundle is reused. Python integration and architecture
-tests run on macOS ARM64. The PostgreSQL job runs on Ubuntu 24.04 with matching
+The `Source policy` job checks the branch or selected tag and validates commit
+messages on pull request source updates. The quality job runs Ruff and
+Rust formatting once. Both jobs must pass before `validate.yml` starts.
+Publication also checks its release tag and runs the quality gate. Quality checks
+run even when an existing validation bundle is reused. Python integration and
+architecture tests run on macOS ARM64. The PostgreSQL job runs on Ubuntu 24.04 with matching
 client tools and starts its own PostgreSQL 16 service
 and exercises Core journals, failure recovery and simultaneous SQLite/PostgreSQL
 workers.
@@ -26,14 +27,23 @@ workers.
 Linux ARM64 and Linux x86-64. Linux wheels use manylinux 2.28 containers. Each job
 has a fresh workspace and uploads only its own validated artifacts.
 
-The final `CI result` check succeeds only when quality, validation and all four
-container checks succeed; failed, cancelled or skipped prerequisites cannot
-produce a green result. `pr-policy.yml` also provides a standalone `PR policy` check on PR source
-updates and metadata edits. This small policy check runs both independently and
-inside the source-validation gate, so a title edit can update a required check
-without cancelling or repeating native builds. Configure both `CI result` and
-the standalone `PR policy` as required status checks; required checks are a
-repository setting, not enabled by these workflow files.
+The independent `PR policy` check validates the current pull request title.
+It runs when a PR is opened, synchronized, reopened or edited. Correcting a
+title refreshes this check while source validation retains its result.
+Require both `PR policy` and `CI result` in the repository's branch rules.
+
+`CI result` requires successful ref policy, quality and distribution validation.
+It also checks that the container jobs matched the tested changes.
+
+| Change | Container acceptance |
+| --- | --- |
+| Only Markdown under `docs/` | Skip images. Distribution validation still covers the source archive that includes these files. |
+| Tests, documentation assets or a [listed application module](../scripts/ci/container_scope.py) | Exercise native startup, storage permissions, health, shutdown and security on all four images. Run the full application scenario on Distroless amd64. |
+| Other paths, unavailable comparisons, manual CI or publication | Run full acceptance and security checks on all four images. |
+
+The root README, bundled skills, launcher, runtime and packaging files all
+receive full coverage. Scope selection compares the complete Git diff with
+the PR base or previous main commit, including both paths of a rename.
 
 ## Reusing validated artifacts
 
@@ -130,14 +140,15 @@ the disposable boundary.
 ## Artifacts and consumer checks
 
 Python validation installs the locked workspace without editable packages so
-authoring tests exercise the installed wheel protocol. It runs Ruff, the full
-pytest suite, wheel/sdist builds with
+authoring tests exercise the installed wheel protocol. The local validator runs
+Ruff by default. Hosted validation uses the completed quality gate, then runs
+the full pytest suite, wheel/sdist builds with
 `--no-sources`, strict Twine checks, license verification and fresh wheel
 installation with real dependencies. Skill evaluation inputs must stay outside
 the installed Core wheel; the authoring skill, basic template and licenses remain
 shipped product assets.
 
-Native validation runs Rust formatting and tests. `prepare-launcher.py` creates
+Native validation runs Rust tests on every target. `prepare-launcher.py` creates
 a separate wheelhouse for prepublication application tests. It never puts those
 wheels in the native build tree. Intel builds fetch the
 [pinned cryptography companion](intel-companion.md), verifying its SHA-256, size,
