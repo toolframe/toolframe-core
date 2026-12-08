@@ -154,7 +154,9 @@ When selecting another release, pass matching versions to the staging script
 Verification creates uniquely named containers and a disposable volume. Both
 verification scopes check the installed version, cold offline Core startup,
 non-root execution, Tini orphan reaping, the variant's runtime tools, startup
-from a writable volume, the configured health probe and graceful shutdown.
+from a writable volume and graceful shutdown. CI compares the installed Python
+architecture and OCI revision/version with the build inputs and waits for
+Docker to report the running container as healthy.
 Pass `--scope smoke` to run these checks with an empty application. The default
 `full` scope initializes the entry-register template and also exercises the
 Dashboard, MCP, llms, service writes, plugin reload and data retention after
@@ -175,7 +177,9 @@ remain the operator's responsibility.
 Container CI scans the exact tested image with Trivy before uploading
 it. Publication fails for any Critical finding, any finding with a published
 fixed version (including Unknown severity), an unsupported OS, or an incomplete
-scan. Findings without a fix remain in the report; a passing check does not mean
+scan. For Distroless, the Debian inventory must identify each
+[copied package](../containers/distroless-debian-packages.txt) and its version.
+Findings without a fix remain in the report; a passing check does not mean
 the image has no known vulnerabilities. Review Debian's advisory and affected
 code paths when assessing applicability. The policy has no blanket exclusions.
 
@@ -230,7 +234,7 @@ To apply the same policy locally after building an image, use Trivy 0.76.0:
 mkdir -p .local/container/security
 trivy image --image-src docker --scanners vuln --ignorefile '' --list-all-pkgs \
   --format json --output .local/container/security/scan.json toolframe:local
-python3 scripts/check-container-security.py .local/container/security/scan.json
+python3 scripts/check-container-security.py .local/container/security/scan.json --variant standard
 trivy convert --format cyclonedx --output .local/container/security/sbom.cdx.json \
   .local/container/security/scan.json
 ```
@@ -241,7 +245,9 @@ The production `publish.yml` calls `container.yml` after Python distributions
 and GitHub Release assets succeed. It uses that run's verified Linux executables.
 Native ARM64 and x86-64 jobs build, test and scan both variants; version and stable
 alias tags are assembled only after all four jobs succeed. Intermediate
-`build-RUN-ATTEMPT-VARIANT-ARCH` tags identify each tested image.
+`build-RUN-ATTEMPT-VARIANT-ARCH` tags identify each tested image. Before pushing
+an index, CI checks that it maps Linux amd64 and arm64 to the exact digests
+recorded for that variant. It reads back and checks every published tag.
 
 For ordinary application changes, CI runs the full application scenario on
 Distroless amd64 and runs smoke checks on the other three images. Changes

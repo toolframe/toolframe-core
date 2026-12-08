@@ -42,8 +42,10 @@ It also checks that the container jobs matched the tested changes.
 | Other paths, unavailable comparisons, manual CI or publication | Run full acceptance and security checks on all four images. |
 
 The root README, bundled skills, launcher, runtime and packaging files all
-receive full coverage. Scope selection compares the complete Git diff with
-the PR base or previous main commit, including both paths of a rename.
+receive full coverage. This includes secret-file permissions, persistent logs,
+plugin environment selection and wheel staging. Scope selection compares the
+complete Git diff with the PR base or previous main commit, including both
+paths of a rename.
 
 ## Reusing validated artifacts
 

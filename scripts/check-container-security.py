@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 
-def evaluate(report):
+def evaluate(report, *, variant="standard"):
     """Return all findings and blockers; reject missing or incomplete OS scans."""
     if not isinstance(report, dict) or report.get("SchemaVersion") != 2:
         raise ValueError("Expected a Trivy schema 2 report")
@@ -16,15 +16,30 @@ def evaluate(report):
         raise ValueError("The Debian OS inventory is missing")
     if os_info.get("EOSL"):
         raise ValueError("The image OS is no longer supported")
-    results = report.get("Results")
-    if not isinstance(results, list) or not any(
-        isinstance(result, dict)
+    results = report.get("Results", [])
+    if not isinstance(results, list):
+        raise TypeError("Invalid scan results")
+    packages = {
+        item["Name"]
+        for result in results
+        if isinstance(result, dict)
         and result.get("Class") == "os-pkgs"
         and result.get("Type") == "debian"
-        and result.get("Packages")
-        for result in results
-    ):
+        for item in result.get("Packages", [])
+        if isinstance(item, dict) and item.get("Name") and item.get("Version")
+    }
+    if not packages:
         raise ValueError("A nonempty Debian package scan is required")
+    if variant == "distroless":
+        required = (
+            Path(__file__).resolve().parents[1]
+            / "containers/distroless-debian-packages.txt"
+        )
+        missing = set(required.read_text().splitlines()) - packages
+        if missing:
+            raise ValueError(
+                f"Missing copied Debian packages: {', '.join(sorted(missing))}"
+            )
     findings, blockers = [], []
     for result in results:
         if not isinstance(result, dict):
@@ -108,11 +123,14 @@ def summary(findings, blockers):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
+    parser.add_argument(
+        "--variant", choices=("standard", "distroless"), default="standard"
+    )
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args()
     try:
         report = json.loads(args.report.read_text())
-        findings, blockers = evaluate(report)
+        findings, blockers = evaluate(report, variant=args.variant)
         rendered = summary(findings, blockers)
     except (OSError, ValueError, TypeError, AttributeError) as error:
         print(f"Security scan rejected: {error}", file=sys.stderr)

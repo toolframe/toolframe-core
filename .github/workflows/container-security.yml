@@ -42,11 +42,13 @@ jobs:
           image: ${{ steps.image.outputs.ref }}
           platform: linux/${{ matrix.arch }}
           image-source: remote
+          variant: ${{ matrix.variant }}
       - name: Save findings and the inventory
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: container-security-${{ matrix.variant }}-${{ matrix.arch }}
           path: build/security/
+          overwrite: true
           if-no-files-found: warn
           retention-days: 7

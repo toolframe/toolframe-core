@@ -9,17 +9,12 @@ from pathlib import PurePosixPath
 # The runtime-neutral application modules share one full end-to-end case.
 # Unknown paths, build inputs and host/storage/launcher changes get all four.
 APPLICATION_MODULES = {
-    "access.py",
     "api.py",
-    "authoring.py",
-    "authoring_metadata.py",
     "diagnostics.py",
     "graph.py",
     "mcp_access.py",
     "oidc_access.py",
     "redaction.py",
-    "selection.py",
-    "service_logging.py",
     "web_access.py",
     "web_gateway.py",
 }
