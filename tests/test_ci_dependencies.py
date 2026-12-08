@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -16,6 +17,41 @@ spec = importlib.util.spec_from_file_location(
 )
 validation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(validation)
+
+
+@pytest.mark.parametrize("driver_imports", [True, False])
+def test_dedicated_postgres_gate_rejects_skipped_tests(tmp_path, driver_imports):
+    # An installed driver with a broken native dependency still has an import spec.
+    (tmp_path / "psycopg.py").write_text(
+        "" if driver_imports else "import missing_postgres_native_binding"
+    )
+    (tmp_path / "toolframe_sql_postgres.py").touch()
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_core_state.py").write_text(
+        "import pytest\n\ndef test_real_driver():\n    pytest.importorskip('psycopg')\n"
+    )
+    for name in ("process", "storage_bindings", "mixed_storage"):
+        (tests / f"test_{name}.py").write_text("def test_integration():\n    pass\n")
+    report = tmp_path / "evidence/postgres.xml"
+    script = Path(__file__).resolve().parents[1] / "scripts/ci/check-postgres.py"
+    result = subprocess.run(
+        [sys.executable, script, "--junitxml", report],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(tmp_path),
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            "TOOLFRAME_CORE_TEST_ADMIN_DSN": "postgresql://fixture",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert report.is_file()
+    assert (result.returncode == 0) == driver_imports, result.stderr
+    if not driver_imports:
+        assert "reported skipped: test_real_driver" in result.stderr
 
 
 @pytest.mark.parametrize("fail", [False, True])

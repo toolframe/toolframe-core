@@ -81,6 +81,10 @@ def bundle(tmp_path):
                 "core_dirty": False,
             },
         )
+    write(
+        directory / "postgres-validation/pytest.xml",
+        b'<testsuite><testcase name="integration"/></testsuite>',
+    )
     for target, tag in artifacts.TARGETS.items():
         wheel = f"toolframe-1.2.3-py3-none-{tag}.whl"
         write(directory / f"launcher-wheel-{target}" / wheel, target.encode())
@@ -265,6 +269,8 @@ def test_file_integrity_cannot_be_bypassed(bundle, change):
     [
         "python",
         "postgres",
+        "postgres_report_missing",
+        "postgres_report_skipped",
         "native",
         "wheel",
         "checksums",
@@ -282,6 +288,13 @@ def test_sealing_requires_all_successful_platforms(bundle, change):
         write(
             bundle / f"{change}-validation/validation.json",
             {"passed": False, "checks": change},
+        )
+    elif change == "postgres_report_missing":
+        (bundle / "postgres-validation/pytest.xml").unlink()
+    elif change == "postgres_report_skipped":
+        write(
+            bundle / "postgres-validation/pytest.xml",
+            b'<testsuite><testcase name="integration"><skipped/></testcase></testsuite>',
         )
     elif change == "native":
         shutil.rmtree(bundle / f"launcher-release-{target}")

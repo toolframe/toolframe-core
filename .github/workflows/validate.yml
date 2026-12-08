@@ -99,6 +99,7 @@ jobs:
           name: postgres-validation
           path: |
             build/ci-postgres/*.json
+            build/ci-postgres/*.xml
             build/ci-postgres/workspace.txt
           if-no-files-found: warn
           overwrite: true

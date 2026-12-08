@@ -13,6 +13,7 @@ import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = "validated-release"
@@ -93,6 +94,27 @@ def inventory(directory):
     return files
 
 
+def check_postgres_report(path):
+    if not path.is_file():
+        raise ValueError("Missing PostgreSQL integration test report")
+    try:
+        cases = ElementTree.parse(path).findall(".//testcase")
+    except ElementTree.ParseError as error:
+        raise ValueError("Invalid PostgreSQL integration test report") from error
+    if not cases:
+        raise ValueError("PostgreSQL integration did not run any tests")
+    for outcome in ("skipped", "failure", "error"):
+        names = [
+            case.get("name", "unknown")
+            for case in cases
+            if case.find(outcome) is not None
+        ]
+        if names:
+            raise ValueError(
+                f"PostgreSQL integration reported {outcome}: {', '.join(names)}"
+            )
+
+
 def check_layout(directory, version, build_source):
     expected = {"python-dist", "python-validation", "postgres-validation"}
     expected.update(
@@ -118,6 +140,7 @@ def check_layout(directory, version, build_source):
             or report.get("core_dirty") is not False
         ):
             raise ValueError(f"{kind} evidence is not for the validated clean commit")
+    check_postgres_report(directory / "postgres-validation/pytest.xml")
     for target, platform_tag in TARGETS.items():
         release = directory / f"launcher-release-{target}"
         manifest = read_json(release / f"manifest-{target}.json")

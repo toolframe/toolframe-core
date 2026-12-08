@@ -22,7 +22,8 @@ run even when an existing validation bundle is reused. Python integration and
 architecture tests run on macOS ARM64. The PostgreSQL job runs on Ubuntu 24.04 with matching
 client tools and starts its own PostgreSQL 16 service
 and exercises Core journals, failure recovery and simultaneous SQLite/PostgreSQL
-workers.
+workers. This dedicated job requires every selected test to run and retains
+the JUnit report with its validation evidence.
 `launcher.yml` builds and exercises native wheels on macOS ARM64, macOS Intel,
 Linux ARM64 and Linux x86-64. Linux wheels use manylinux 2.28 containers. Each job
 has a fresh workspace and uploads only its own validated artifacts.

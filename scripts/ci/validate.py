@@ -441,6 +441,8 @@ def postgres_checks(root, core, output, env):
         "--no-sync",
         "python",
         "scripts/ci/check-postgres.py",
+        "--junitxml",
+        output / "pytest.xml",
         cwd=core,
         env=env,
     )
