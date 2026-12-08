@@ -99,7 +99,8 @@ local URL and an alphabetical list of plugin IDs enabled in `toolframe.toml`.
 Plugins start in the background. Run `toolframe status --check` from the
 application home to check readiness.
 
-The foreground stream shows warnings, errors and plugin failures on stderr.
+By default, foreground logs show warnings, errors and plugin failures on stderr.
+See [Service logging](logging.md) to select outputs, levels, formats and retention.
 Interactive terminals use color. Set `NO_COLOR` to request plain text. Pipes
 and files receive plain text automatically.
 

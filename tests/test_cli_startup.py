@@ -12,8 +12,9 @@ from test_host import fixture_source
 
 from toolframe_core import __version__, cli
 from toolframe_core.config import ConfigFile, PluginRequest
-from toolframe_core.foreground import console_logging, print_startup
+from toolframe_core.foreground import print_startup
 from toolframe_core.host import Host
+from toolframe_core.service_logging import console_logging
 
 
 @pytest.mark.parametrize("nested_app", [False, True])
@@ -244,7 +245,7 @@ async def test_activation_error_identifies_the_worker_in_quiet_mode(tmp_path, ca
         finally:
             await host.close()
     assert capsys.readouterr().err.splitlines() == [
-        "ERROR  fragile  Startup failed · activation exploded"
+        "ERROR  fragile  Startup failed · activation exploded",
     ]
 
 

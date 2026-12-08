@@ -21,8 +21,8 @@ from test_host import fixture_source, operate
 
 from toolframe_core.api import create_app
 from toolframe_core.config import ConfigFile, atomic_write
-from toolframe_core.foreground import console_logging
 from toolframe_core.host import Host, Runtime
+from toolframe_core.service_logging import console_logging
 
 
 @pytest.fixture
