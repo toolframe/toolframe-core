@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -80,6 +81,10 @@ def bundle(tmp_path):
                 "core_dirty": False,
             },
         )
+    write(
+        directory / "postgres-validation/pytest.xml",
+        b'<testsuite><testcase name="integration"/></testsuite>',
+    )
     for target, tag in artifacts.TARGETS.items():
         wheel = f"toolframe-1.2.3-py3-none-{tag}.whl"
         write(directory / f"launcher-wheel-{target}" / wheel, target.encode())
@@ -264,6 +269,8 @@ def test_file_integrity_cannot_be_bypassed(bundle, change):
     [
         "python",
         "postgres",
+        "postgres_report_missing",
+        "postgres_report_skipped",
         "native",
         "wheel",
         "checksums",
@@ -281,6 +288,13 @@ def test_sealing_requires_all_successful_platforms(bundle, change):
         write(
             bundle / f"{change}-validation/validation.json",
             {"passed": False, "checks": change},
+        )
+    elif change == "postgres_report_missing":
+        (bundle / "postgres-validation/pytest.xml").unlink()
+    elif change == "postgres_report_skipped":
+        write(
+            bundle / "postgres-validation/pytest.xml",
+            b'<testsuite><testcase name="integration"><skipped/></testcase></testsuite>',
         )
     elif change == "native":
         shutil.rmtree(bundle / f"launcher-release-{target}")
@@ -572,19 +586,139 @@ def test_validation_gate_rejects_all_incomplete_outcomes():
             )
 
 
-def test_ci_result_requires_successful_container_checks():
+@pytest.mark.parametrize(
+    ("scope", "container_result"),
+    [("docs", "skipped"), ("representative", "success"), ("full", "success")],
+)
+def test_ci_result_requires_the_selected_checks(scope, container_result):
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     script = workflow["jobs"]["result"]["steps"][0]["run"]
     base = {
         **os.environ,
+        "POLICY_RESULT": "success",
         "QUALITY_RESULT": "success",
         "VALIDATE_RESULT": "success",
+        "CONTAINER_SCOPE": scope,
+        "CONTAINERS_RESULT": container_result,
     }
-    for value in ("success", "failure", "cancelled", "skipped", ""):
-        result = subprocess.run(
-            ["bash", "-e", "-o", "pipefail", "-c", script],
-            env={**base, "CONTAINERS_RESULT": value},
-            capture_output=True,
-            check=False,
+    for key, values in {
+        "POLICY_RESULT": ("success", "failure", "cancelled", "skipped", ""),
+        "QUALITY_RESULT": ("success", "failure", "cancelled", "skipped", ""),
+        "VALIDATE_RESULT": ("success", "failure", "cancelled", "skipped", ""),
+        "CONTAINERS_RESULT": ("success", "failure", "cancelled", "skipped", ""),
+        "CONTAINER_SCOPE": (scope, "", "unexpected"),
+    }.items():
+        for value in values:
+            result = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", script],
+                env={**base, key: value},
+                capture_output=True,
+                check=False,
+            )
+            assert (result.returncode == 0) == (value == base[key]), (scope, key, value)
+
+
+def test_title_edits_refresh_only_the_required_title_check():
+    def workflow(filename):
+        return yaml.load(
+            (ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader
         )
-        assert (result.returncode == 0) == (value == "success")
+
+    def commit_check(job):
+        (check,) = (
+            step
+            for step in job["steps"]
+            if step.get("uses", "").startswith("commit-check/commit-check-action@")
+        )
+        return check["with"]
+
+    source = workflow("ci.yml")
+    title = workflow("pr-policy.yml")
+    # GitHub's default pull_request events cover source updates and exclude edits.
+    assert source["on"]["pull_request"] == ""
+    assert set(title["on"]) == {"pull_request"}
+    assert set(title["on"]["pull_request"]["types"]) == {
+        "opened",
+        "synchronize",
+        "reopened",
+        "edited",
+    }
+    assert "policy" in source["jobs"]["validate"]["needs"]
+    assert source["jobs"]["result"]["name"] == "CI result"
+    assert source["jobs"]["policy"]["name"] != "PR policy"
+    source_check = commit_check(source["jobs"]["policy"])
+    assert source_check["message"] == "true" and source_check["pr-title"] == "false"
+    (title_job,) = title["jobs"].values()
+    assert title_job["name"] == "PR policy"
+    title_check = commit_check(title_job)
+    assert title_check["pr-title"] == "true" and title_check["message"] == "false"
+
+
+def test_container_scope_includes_both_sides_of_renames(tmp_path):
+    script = ROOT / "scripts/ci/container_scope.py"
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    def commit():
+        git("add", "-A")
+        git(
+            "-c",
+            "user.name=CI",
+            "-c",
+            "user.email=ci@example.com",
+            "commit",
+            "-qm",
+            "test",
+        )
+        return git("rev-parse", "HEAD")
+
+    def selected(base, head):
+        result = subprocess.run(
+            [sys.executable, script, base, head],
+            cwd=tmp_path,
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        return result.stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "README.md").write_text("Packaged readme")
+    first = commit()
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/guide\nname.md").write_text("Guide")
+    docs = commit()
+    assert selected(first, docs) == "docs"
+    assert selected("", docs) == "full"
+    assert selected(docs, docs) == "full"
+    assert selected(docs, first) == "full"
+    (tmp_path / "README.md").rename(tmp_path / "docs/old-readme.md")
+    assert selected(docs, commit()) == "full"
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        (["docs/ci.md", "tests/test_logging.py"], "representative"),
+        (["docs/ci.md", "src/toolframe_core/api.py"], "representative"),
+        (["docs/ci.md", "src/toolframe_core/host.py"], "full"),
+        (["src/toolframe_core/access.py"], "full"),
+        (["src/toolframe_core/authoring.py"], "full"),
+        (["src/toolframe_core/authoring_metadata.py"], "full"),
+        (["src/toolframe_core/selection.py"], "full"),
+        (["src/toolframe_core/service_logging.py"], "full"),
+        (["src/toolframe_core/new_module.py"], "full"),
+        (["src/toolframe_core/bundled_skills/design/SKILL.md"], "full"),
+        (["packaging/launcher/README.md"], "full"),
+        (["Dockerfile"], "full"),
+        ([""], "full"),
+    ],
+)
+def test_container_scope_recognizes_only_known_routine_paths(paths, expected):
+    spec = importlib.util.spec_from_file_location(
+        "container_scope", ROOT / "scripts/ci/container_scope.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.classify(paths) == expected

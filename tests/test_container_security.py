@@ -63,6 +63,33 @@ def test_valid_clean_report_passes():
 
 
 @pytest.mark.parametrize(
+    "missing", ["libcap2", "libproc2-0", "libssl3t64", "libsystemd0", "procps", "tini"]
+)
+def test_distroless_scan_must_identify_every_copied_package(missing):
+    source = report()
+    copied = [
+        {"Name": name, "Version": "1.0"}
+        for name in (
+            "libcap2",
+            "libproc2-0",
+            "libssl3t64",
+            "libsystemd0",
+            "procps",
+            "tini",
+        )
+    ]
+    source["Results"][0]["Packages"] += copied
+    assert security.evaluate(source, variant="distroless") == ([], [])
+    source["Results"][0]["Packages"] = [p for p in copied if p["Name"] != missing]
+    # A similarly named language package is not Debian inventory.
+    source["Results"].append(
+        {"Class": "lang-pkgs", "Packages": [{"Name": missing, "Version": "1.0"}]}
+    )
+    with pytest.raises(ValueError, match=missing):
+        security.evaluate(source, variant="distroless")
+
+
+@pytest.mark.parametrize(
     "source", [None, {}, {"SchemaVersion": 2}, {**report(), "Results": []}]
 )
 def test_missing_inventory_is_rejected(source):

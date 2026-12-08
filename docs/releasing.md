@@ -120,9 +120,11 @@ After all four public native archive checks succeed, `publish-containers` calls 
 and verifies Debian and Distroless images on native Linux ARM64 and x86-64 using
 the validated executable artifacts from the same run, then publishes their GHCR
 tags after the [container security policy](container.md#security-checks-and-updates)
-passes. First publication also requires setting the GHCR package to Public. A
-container-only rebuild or failed container publication can be retried through
-the separate Container images workflow without re-uploading Python packages.
+passes. Each version tag and stable alias must resolve to the tested digest
+for each architecture. First publication also requires setting the GHCR package
+to Public. A container-only rebuild or failed container publication can be
+retried through the separate Container images workflow without re-uploading
+Python packages.
 
 PyPI files are immutable. If upload partially succeeds, inspect the accepted
 files before recovery; do not rebuild and blindly retry the same version.

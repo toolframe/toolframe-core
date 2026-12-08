@@ -23,6 +23,20 @@ def docker(*args, check=True, timeout=300):
     return result
 
 
+def wait_healthy(container, timeout=120):
+    deadline = time.monotonic() + timeout
+    while True:
+        state = json.loads(docker("inspect", container).stdout)[0]["State"]
+        health = state["Health"]
+        if state["Running"] and health["Status"] == "healthy":
+            return
+        if not state["Running"] or health["Status"] not in {"starting", "unhealthy"}:
+            raise RuntimeError(f"Docker health check failed: {health}")
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Docker health check timed out: {health}")
+        time.sleep(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
@@ -30,20 +44,50 @@ def main():
     parser.add_argument(
         "--platform", choices=("linux/amd64", "linux/arm64"), required=True
     )
+    parser.add_argument("--scope", choices=("smoke", "full"), default="full")
+    parser.add_argument("--expected-revision", help="Expected OCI source revision")
+    parser.add_argument("--expected-version", help="Expected release version")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    result = json.dumps(verify(args), indent=2)
+    args.output.write_text(result + "\n")
+    print(result, flush=True)
+
+
+def verify(args):
     prefix = "toolframe-check-" + uuid.uuid4().hex[:12]
     container, volume = prefix, prefix + "-data"
-    report = {"image": args.image, "variant": args.variant, "platform": args.platform}
+    report = {
+        "image": args.image,
+        "variant": args.variant,
+        "platform": args.platform,
+        "scope": args.scope,
+    }
     info = json.loads(docker("image", "inspect", args.image).stdout)[0]
     report.update(image_id=info["Id"], size_bytes=info["Size"])
     assert info["Config"]["User"] == "65532:65532"
+    assert info["Os"] == "linux"
     assert info["Architecture"] == args.platform.split("/")[1]
+    assert "/data" in info["Config"]["Volumes"]
+    assert "9876/tcp" in info["Config"]["ExposedPorts"]
     assert info["Config"]["Entrypoint"][:2] == ["/usr/bin/tini", "--"]
+    healthcheck = info["Config"]["Healthcheck"]["Test"]
+    assert healthcheck == [
+        "CMD",
+        "/opt/toolframe/python3",
+        "/usr/local/lib/toolframe/healthcheck.py",
+    ], healthcheck
+    assert info["Config"]["StopSignal"] == "SIGTERM"
     security = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges:true"]
     run = ["run", "--rm", "--platform", args.platform, *security]
-    version = info["Config"]["Labels"]["org.opencontainers.image.version"]
+    labels = info["Config"]["Labels"]
+    version = labels["org.opencontainers.image.version"]
+    if args.expected_version:
+        assert version == args.expected_version, version
+    if args.expected_revision:
+        assert labels["org.opencontainers.image.revision"] == args.expected_revision
+        report["revision"] = args.expected_revision
     # The entrypoint's --home argument routes --version to the installed Core.
     assert (
         docker(
@@ -73,8 +117,20 @@ def main():
     report["runtime_architecture"] = docker(
         *run, "--entrypoint", "/opt/toolframe/python3", args.image, "-c", runtime_probe
     ).stdout.strip()
+    machine = {"linux/amd64": "x86_64", "linux/arm64": "aarch64"}[args.platform]
+    assert report["runtime_architecture"] == machine, report["runtime_architecture"]
     report["runtime_hardening"] = True
-    if args.variant == "distroless":
+    if args.variant == "standard":
+        docker(*run, "--entrypoint", "/bin/sh", args.image, "-ec", "git --version")
+    else:
+        packages = (
+            (
+                Path(__file__).resolve().parents[1]
+                / "containers/distroless-debian-packages.txt"
+            )
+            .read_text()
+            .splitlines()
+        )
         docker(
             *run,
             "--entrypoint",
@@ -82,8 +138,9 @@ def main():
             args.image,
             "-c",
             "from pathlib import Path; "
+            "assert not Path('/usr/bin/git').exists(); "
             "root = Path('/var/lib/dpkg/status.d'); "
-            "assert all((root / name).is_file() for name in ('tini', 'procps', 'libproc2-0', 'libsystemd0', 'libcap2'))",
+            f"assert all((root / name).is_file() for name in {packages!r})",
         )
         report["copied_package_inventory"] = True
     # Verify PID 1 adopts and reaps an orphan after its original parent exits.
@@ -191,15 +248,8 @@ while pathlib.Path(f'/proc/{orphan}').exists():
         docker("rm", container)
 
     try:
-        docker(
-            *run,
-            "-v",
-            f"{volume}:/data",
-            args.image,
-            "init",
-            "--template",
-            "entry-register",
-        )
+        template = ["--template", "entry-register"] if args.scope == "full" else []
+        docker(*run, "-v", f"{volume}:/data", args.image, "init", *template)
         docker(
             "run",
             "-d",
@@ -215,27 +265,22 @@ while pathlib.Path(f'/proc/{orphan}').exists():
             args.image,
         )
         state = wait_ready()
-        assert len(state["plugins"]) == 7, state
+        assert len(state["plugins"]) == (7 if template else 0), state
         assert api("/_toolframe/v1/readiness")["ready"]
         pid1 = docker(
-            "exec",
-            container,
-            "/opt/toolframe/python3",
-            "-c",
-            "from pathlib import Path; print(Path('/proc/1/comm').read_text().strip())",
+            "exec", container, "/usr/bin/ps", "-p", "1", "-o", "comm="
         ).stdout.strip()
         assert pid1 == "tini", pid1
-        # Execute the actual shell-free Docker HEALTHCHECK.
-        docker(
-            "exec",
-            container,
-            "/opt/toolframe/python3",
-            "/usr/local/lib/toolframe/healthcheck.py",
-        )
+        wait_healthy(container)
+        report["docker_health"] = "healthy"
         address = docker("port", container, "9876/tcp").stdout.strip()
         endpoint = "http://" + address
         with urllib.request.urlopen(endpoint + "/healthz", timeout=10) as response:
             assert response.status == 200
+        report["volume_startup_and_health"] = True
+        if args.scope == "smoke":
+            stop("online")
+            return report
         with urllib.request.urlopen(endpoint + "/", timeout=10) as response:
             assert "streamlit" in response.read().decode().lower()
         with urllib.request.urlopen(endpoint + "/llms.txt", timeout=10) as response:
@@ -328,8 +373,7 @@ while pathlib.Path(f'/proc/{orphan}').exists():
         cli("status", "--json", "--check")
         report["offline_recreation_retains_data"] = True
         stop("offline")
-        args.output.write_text(json.dumps(report, indent=2) + "\n")
-        print(json.dumps(report, indent=2), flush=True)
+        return report
     finally:
         logs = docker("logs", container, check=False)
         if logs.returncode == 0:

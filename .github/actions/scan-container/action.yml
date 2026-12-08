@@ -10,6 +10,9 @@ inputs:
   image-source:
     description: Trivy image source (docker or remote)
     required: true
+  variant:
+    description: Tested image variant (standard or distroless)
+    required: true
 runs:
   using: composite
   steps:
@@ -56,9 +59,11 @@ runs:
         trivy convert --format cyclonedx --output build/security/sbom.cdx.json build/security/scan.json
     - name: Enforce the security policy
       shell: bash
+      env:
+        VARIANT: ${{ inputs.variant }}
       run: |
         python3 scripts/check-container-security.py build/security/scan.json \
-          --summary build/security/summary.md
+          --variant "$VARIANT" --summary build/security/summary.md
     - name: Add findings to the run summary
       if: always()
       shell: bash

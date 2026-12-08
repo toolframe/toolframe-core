@@ -41,6 +41,8 @@ commit/run/attempt, every file's size and SHA-256, and any preceding promotion's
 run, artifact ID and digest. Promotions copy the validated bytes and original
 test reports unchanged, then record the new producer. The retained reports describe
 the original execution; they do not claim tests ran again on a promotion runner.
+The PostgreSQL JUnit report must contain executed tests with no skips, errors or
+failures when the bundle is sealed or promoted.
 
 Each stage uploads its own `validated-release` bundle with a 30-day retention.
 Later stages therefore do not depend on all previous copies remaining available.

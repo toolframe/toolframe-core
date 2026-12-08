@@ -151,11 +151,16 @@ at `/opt/toolframe/wheels` so later commands use the same bootstrap environment.
 When selecting another release, pass matching versions to the staging script
 (`--version`) and Docker (`--build-arg TOOLFRAME_VERSION`).
 
-Verification creates and removes uniquely named containers and a disposable
-volume. The installed Core must match the image version. Checks cover
-non-root execution, cold offline Core startup, Tini orphan
-reaping, Dashboard HTTP, an independent MCP connection, llms, plugin reload,
-graceful shutdown and data retention after recreation without a network.
+Verification creates uniquely named containers and a disposable volume. Both
+verification scopes check the installed version, cold offline Core startup,
+non-root execution, Tini orphan reaping, the variant's runtime tools, startup
+from a writable volume and graceful shutdown. CI compares the installed Python
+architecture and OCI revision/version with the build inputs and waits for
+Docker to report the running container as healthy.
+Pass `--scope smoke` to run these checks with an empty application. The default
+`full` scope initializes the entry-register template and also exercises the
+Dashboard, MCP, llms, service writes, plugin reload and data retention after
+offline recreation.
 Interactive Dashboard checks and optional plugins need separate acceptance checks.
 
 ## Security checks and updates
@@ -172,7 +177,9 @@ remain the operator's responsibility.
 Container CI scans the exact tested image with Trivy before uploading
 it. Publication fails for any Critical finding, any finding with a published
 fixed version (including Unknown severity), an unsupported OS, or an incomplete
-scan. Findings without a fix remain in the report; a passing check does not mean
+scan. For Distroless, the Debian inventory must identify each
+[copied package](../containers/distroless-debian-packages.txt) and its version.
+Findings without a fix remain in the report; a passing check does not mean
 the image has no known vulnerabilities. Review Debian's advisory and affected
 code paths when assessing applicability. The policy has no blanket exclusions.
 
@@ -189,10 +196,19 @@ its architecture-specific SHA-256 before running it.
 The images build uv 0.13.13 with reqsign 0.21.0 and rsa 0.10.0. The
 [source patch](../containers/uv-rsa.patch) updates uv's Cargo lockfile and
 supplies the signing context required by reqsign for AWS, Azure and Google
-Cloud. The build runs uv's credential tests and verifies the uv and rsa
-versions embedded in the executable. CI builds uv once per architecture and
-uses those bytes for both variants. When upgrading uv, update the source
-pin and checksum in the Dockerfile and review the patch against the new
+Cloud. The build runs uv's credential tests and checks the ELF architecture
+and embedded uv and rsa versions. CI shares the binary and licenses between
+both variants and caches them by architecture, builder recipe, source patch
+and workflow. Default-branch builds populate the cache. On an exact hit, CI
+checks the recorded recipe, SHA-256 hashes and executable inventory before
+using the files. A missing or invalid cache entry triggers a native build.
+Select `rebuild_uv` on a manual container run to force a fresh compile, or
+change the repository variable `TOOLFRAME_UV_CACHE_GENERATION` to populate a
+new cache for subsequent runs when refreshing the builder's OS tooling.
+The runtime image still refreshes its OS packages.
+
+When upgrading uv, update the source pin and checksum in the Dockerfile, the
+expected versions in `containers/verify-uv.py` and the patch against the new
 lockfile. A new uv minor series needs a compatible launcher release.
 
 Dependabot checks Docker base images and GitHub Actions dependencies every
@@ -218,7 +234,7 @@ To apply the same policy locally after building an image, use Trivy 0.76.0:
 mkdir -p .local/container/security
 trivy image --image-src docker --scanners vuln --ignorefile '' --list-all-pkgs \
   --format json --output .local/container/security/scan.json toolframe:local
-python3 scripts/check-container-security.py .local/container/security/scan.json
+python3 scripts/check-container-security.py .local/container/security/scan.json --variant standard
 trivy convert --format cyclonedx --output .local/container/security/sbom.cdx.json \
   .local/container/security/scan.json
 ```
@@ -229,15 +245,20 @@ The production `publish.yml` calls `container.yml` after Python distributions
 and GitHub Release assets succeed. It uses that run's verified Linux executables.
 Native ARM64 and x86-64 jobs build, test and scan both variants; version and stable
 alias tags are assembled only after all four jobs succeed. Intermediate
-`build-RUN-ATTEMPT-VARIANT-ARCH` tags identify each tested image.
+`build-RUN-ATTEMPT-VARIANT-ARCH` tags identify each tested image. Before pushing
+an index, CI checks that it maps Linux amd64 and arm64 to the exact digests
+recorded for that variant. It reads back and checks every published tag.
 
-Ordinary CI runs the same four checks after source validation, without pushing
-images. It exports the Linux executable and matching Core wheel from that run's
-verified `validated-release` bundle. The image prepares Core from this wheel,
-so changes to the launcher, uv compatibility and Python runtime are exercised
-together before publication. Other Python dependencies resolve from the package
-index. The final `CI result` requires container verification and security checks
-to succeed.
+For ordinary application changes, CI runs the full application scenario on
+Distroless amd64 and runs smoke checks on the other three images. Changes
+affecting packaging, the native launcher or container runtime expand full
+verification to all four images, as do publication and manual container runs.
+CI scans each tested image. It exports the Linux executable and matching Core
+wheel from that run's verified `validated-release` bundle. The image prepares
+Core from this wheel, so changes to the launcher, uv compatibility and Python
+runtime are exercised together before publication. Other Python dependencies
+resolve from the package index. The final `CI result` requires container
+verification and security checks to succeed for changes that build images.
 
 To rebuild the images for a published release, run the **Container images**
 workflow on its release tag. To include base-image updates merged since that

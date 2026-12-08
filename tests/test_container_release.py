@@ -1,9 +1,11 @@
-"""Release staging rejects corrupted or mismatched executable archives."""
+"""Verify staged native executables and published multi-platform image indexes."""
 
 import hashlib
 import importlib.util
 import io
 import json
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -125,3 +127,87 @@ def test_missing_candidate_wheel_does_not_fall_back_to_pypi(tmp_path):
     with pytest.raises(ValueError, match="Missing matching Core wheel"):
         prepare.stage(tmp_path, output, "0.6.3", "arm64", wheel_dir)
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("platforms", "expected_success"),
+    [
+        ([("linux", "arm64", "b"), ("linux", "amd64", "a")], True),
+        ([("linux", "amd64", "a")], False),
+        ([("linux", "amd64", "a"), ("linux", "arm64", "c")], False),
+        ([("linux", "amd64", "b"), ("linux", "arm64", "a")], False),
+        ([("linux", "amd64", "a"), ("linux", "amd64", "b")], False),
+        ([("linux", "amd64", "a"), ("windows", "arm64", "b")], False),
+        (
+            [("linux", "amd64", "a"), ("linux", "arm64", "b"), ("linux", "386", "c")],
+            False,
+        ),
+    ],
+)
+def test_registry_index_requires_the_tested_digest_for_each_linux_platform(
+    platforms, expected_success
+):
+    image = "ghcr.io/example/toolframe"
+    script = (
+        Path(__file__).resolve().parents[1] / "scripts/ci/check-container-manifest.py"
+    )
+    manifest = {
+        "schemaVersion": 2,
+        "manifests": [
+            {
+                "platform": {"os": system, "architecture": arch},
+                "digest": "sha256:" + char * 64,
+            }
+            for system, arch, char in platforms
+        ],
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            script,
+            image,
+            image + "@sha256:" + "a" * 64,
+            image + "@sha256:" + "b" * 64,
+        ],
+        input=json.dumps(manifest),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert (result.returncode == 0) == expected_success, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("statuses", "error"),
+    [
+        (["starting", "healthy"], None),
+        (["unhealthy", "healthy"], None),
+        (["starting", "unhealthy"], TimeoutError),
+    ],
+)
+def test_engine_health_requires_a_successful_scheduled_probe(
+    monkeypatch, statuses, error
+):
+    path = Path(__file__).resolve().parents[1] / "scripts/verify-container.py"
+    spec = importlib.util.spec_from_file_location("verify_container", path)
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    observations = iter(statuses)
+
+    def inspect(*args):
+        assert args == ("inspect", "container")
+        state = {"Running": True, "Health": {"Status": next(observations)}}
+        return subprocess.CompletedProcess(
+            args, 0, stdout=json.dumps([{"State": state}])
+        )
+
+    monkeypatch.setattr(verifier, "docker", inspect)
+    ticks = iter(range(3))
+    monkeypatch.setattr(verifier.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(verifier.time, "sleep", lambda _: None)
+    if error:
+        with pytest.raises(error, match="Docker health check"):
+            verifier.wait_healthy("container", timeout=2)
+    else:
+        verifier.wait_healthy("container", timeout=2)
+    assert list(observations) == []

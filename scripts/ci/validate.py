@@ -166,7 +166,7 @@ def verify_licenses(core, distribution):
             )
 
 
-def python_checks(root, core, output, env):
+def python_checks(root, core, output, env, *, skip_lint=False):
     sdk_dist = root / "workspace/toolframe-sdk/dist"
     dependencies = root / "dependency-wheels"
     run(
@@ -203,24 +203,26 @@ def python_checks(root, core, output, env):
         cwd=core,
         env=env,
     )
-    run(
-        "uv",
-        "run",
-        "--no-sync",
-        "ruff",
-        "check",
-        "src",
-        "tests",
-        "scripts/build-launcher.py",
-        "scripts/verify-release.py",
-        "scripts/verify-skill.py",
-        "scripts/verify-scaffold.py",
-        "scripts/verification_workspace.py",
-        "scripts/check-authoring-catalog.py",
-        "scripts/ci",
-        cwd=core,
-        env=env,
-    )
+    if not skip_lint:
+        run(
+            "uv",
+            "run",
+            "--no-sync",
+            "ruff",
+            "check",
+            "src",
+            "tests",
+            "scripts/build-launcher.py",
+            "scripts/verify-release.py",
+            "scripts/verify-skill.py",
+            "scripts/verify-scaffold.py",
+            "scripts/verification_workspace.py",
+            "scripts/check-authoring-catalog.py",
+            "scripts/check_branch_name.py",
+            "scripts/ci",
+            cwd=core,
+            env=env,
+        )
     run(
         "uv",
         "run",
@@ -439,6 +441,8 @@ def postgres_checks(root, core, output, env):
         "--no-sync",
         "python",
         "scripts/ci/check-postgres.py",
+        "--junitxml",
+        output / "pytest.xml",
         cwd=core,
         env=env,
     )
@@ -449,6 +453,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--checks", choices=("python", "launcher", "postgres"), required=True
+    )
+    parser.add_argument(
+        "--skip-lint",
+        action="store_true",
+        help="Use the caller's successful Ruff gate for Python validation",
     )
     parser.add_argument(
         "--output", type=Path, required=True, help="A new evidence directory"
@@ -514,7 +523,7 @@ def main():
     snapshot_core(core)
     prepare_siblings(root, pins, args.source_root, args.repository_owner, env)
     if args.checks == "python":
-        python_checks(root, core, output, env)
+        python_checks(root, core, output, env, skip_lint=args.skip_lint)
     elif args.checks == "postgres":
         postgres_checks(root, core, output, env)
     else:
