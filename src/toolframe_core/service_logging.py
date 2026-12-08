@@ -55,7 +55,7 @@ class EventFormatter(logging.Formatter):
             reason = attrs.get("error.type") or _PROBLEMS[state][1]
             message = f"{state} · {reason.replace('_', ' ')}"
         if stack := attrs.get("exception.stacktrace"):
-            message += "\n" + stack
+            message += "\n" + str(stack)
         message = " ".join(message.splitlines())
         if self.terminal:
             if level in {"WARN", "ERROR", "CRITICAL"}:
@@ -84,26 +84,82 @@ class LocalLogRouter(logging.Handler):
             return
         # OTLP and other handlers can receive the original record independently.
         local = copy.copy(record)
-        if (
-            local.name == "uvicorn.access"
-            and isinstance(local.args, tuple)
-            and len(local.args) == 5
-        ):
-            client, method, path, version, status = local.args
-            local.args = (client, method, path.partition("?")[0], version, status)
-        event = {
-            "timestamp": datetime.fromtimestamp(local.created, UTC).isoformat(),
-            "level": logging.getLevelName(severity),
-            "logger": local.name,
-            "message": local.getMessage(),
-            "attributes": record_attributes(local),
-        }
-        for key in ("trace_id", "span_id"):
-            if key in local.__dict__:
-                event[key] = local.__dict__[key]
+        if hasattr(local, "worker_event"):
+            event = local.worker_event
+        else:
+            if (
+                local.name == "uvicorn.access"
+                and isinstance(local.args, tuple)
+                and len(local.args) == 5
+            ):
+                client, method, path, version, status = local.args
+                local.args = (client, method, path.partition("?")[0], version, status)
+            event = {
+                "timestamp": datetime.fromtimestamp(local.created, UTC).isoformat(),
+                "level": logging.getLevelName(severity),
+                "logger": local.name,
+                "message": local.getMessage(),
+                "attributes": record_attributes(local),
+            }
+            for key in ("trace_id", "span_id"):
+                if key in local.__dict__:
+                    event[key] = local.__dict__[key]
         local.local_event = self.redact(event) if self.redact else event
         for output in outputs:
             output.handle(local)
+
+
+class ServiceLogger(logging.Logger):
+    def __init__(self, settings, router):
+        super().__init__("toolframe.console", logging.DEBUG)
+        self.addHandler(router)
+        self.worker_output = settings.worker_output
+        self.worker_debug = any(
+            output.level <= logging.DEBUG for output in router.outputs
+        )
+
+    def worker_line(self, plugin, generation, line, framed):
+        marked = line.startswith("\x1e")
+        event = None
+        if marked or (not framed and line.startswith("{")):
+            try:
+                event = json.loads(line.removeprefix("\x1e"))
+            except ValueError, RecursionError:
+                pass
+        identity = {
+            "toolframe.plugin.id": plugin,
+            "toolframe.plugin.generation": generation,
+        }
+        if isinstance(event, dict) and isinstance(
+            attrs := event.get("attributes"), dict
+        ):
+            level = (
+                logging.getLevelNamesMapping().get(event.get("level"))
+                if isinstance(event.get("level"), str)
+                else None
+            )
+            if (
+                level is not None
+                and all(
+                    isinstance(event.get(key), str)
+                    for key in ("logger", "message", "timestamp")
+                )
+                and (
+                    marked
+                    or (
+                        event["logger"] == f"toolframe.plugin.{plugin}"
+                        and attrs.get("toolframe.plugin.id") == plugin
+                        and attrs.get("toolframe.plugin.generation") == generation
+                    )
+                )
+            ):
+                event["attributes"] = {**attrs, **identity}
+                self.log(level, event["message"], extra={"worker_event": event})
+                return
+        if self.worker_output:
+            self.info(
+                "%s", line, extra={**identity, "toolframe.worker.stream": "stderr"}
+            )
 
 
 @contextmanager
@@ -135,8 +191,7 @@ def console_logging(settings=None, *, home=None, redact=None):
 
         router = LocalLogRouter(outputs, redact)
         stack.callback(router.close)
-        console = logging.Logger("toolframe.console", logging.DEBUG)  # noqa: LOG001 - private to this invocation
-        console.addHandler(router)
+        console = ServiceLogger(settings, router)
         threshold = min(
             (output.level for output in outputs), default=logging.CRITICAL + 1
         )

@@ -18,7 +18,7 @@ def child_environment():
         key: value
         for key, value in os.environ.items()
         if key not in ("PYTHONPATH", "PYTHONHOME")
-        and not key.startswith("TOOLFRAME_CORE_")
+        and not key.startswith(("TOOLFRAME_CORE_", "TOOLFRAME_LOGGING_"))
         and not key.startswith("OTEL_")
         and key not in {"TOOLFRAME_TRACING_ENABLED", "TOOLFRAME_LOGS_LEVEL"}
     }
@@ -31,6 +31,7 @@ class WorkerProcess:
         handler,
         *,
         log_callback=None,
+        service_log=None,
         tracing=None,
         trace_attributes=None,
     ):
@@ -38,6 +39,8 @@ class WorkerProcess:
         self.expected_exit = False
         self.logs = deque(maxlen=200)
         self.log_callback = log_callback
+        self.service_log = service_log
+        self.framed_logs = False
         self.trace_attributes = trace_attributes or {}
         self.peer = RpcPeer(
             process.stdout,
@@ -65,6 +68,7 @@ class WorkerProcess:
         *,
         cwd,
         log_callback=None,
+        service_log=None,
         host_token=None,
         tracing=None,
         trace_attributes=None,
@@ -97,6 +101,7 @@ class WorkerProcess:
             process,
             handler,
             log_callback=log_callback,
+            service_log=service_log,
             tracing=tracing,
             trace_attributes=trace_attributes,
         )
@@ -106,23 +111,48 @@ class WorkerProcess:
         return self.process.pid
 
     async def _logs(self):
-        remainder = b""
-        while data := await self.process.stderr.read(4096):
-            remainder += data
-            lines = remainder.split(b"\n")
-            remainder = lines.pop()[-4096:]
-            for line in lines:
-                text = line[-4096:].decode(errors="replace")
-                self.logs.append(text)
-                if self.log_callback:
-                    self.log_callback(text)
+        buffer = bytearray()
+        truncated = False
+        while chunk := await self.process.stderr.read(4096):
+            parts = chunk.split(b"\n")
+            for index, part in enumerate(parts):
+                buffer.extend(part)
+                limit = MAX_FRAME_BYTES if self.service_log and not truncated else 4096
+                if len(buffer) > limit:
+                    del buffer[:-4096]
+                    truncated = True
+                if index < len(parts) - 1:
+                    self._log_line(buffer, truncated)
+                    buffer.clear()
+                    truncated = False
+        if buffer:
+            self._log_line(buffer, truncated)
+
+    def _log_line(self, buffer, truncated):
+        line = buffer.decode(errors="replace")
+        tail = buffer.removeprefix(b"\x1e")[-4096:].decode(errors="replace")
+        self.logs.append(tail)
+        if self.log_callback:
+            self.log_callback(tail)
+        if self.service_log:
+            self.service_log.worker_line(
+                self.trace_attributes["toolframe.plugin.id"],
+                self.trace_attributes["toolframe.plugin.generation"],
+                "… " + line if truncated else line,
+                self.framed_logs,
+            )
 
     async def request(self, method, params=None, *, timeout=30):
-        if method == "runtime.describe":
-            params = {**(params or {}), "logging": self.trace_attributes}
-            if self.peer.tracing:
-                params["tracing"] = self.trace_attributes
-        return await self.peer.request(method, params, timeout=timeout)
+        if method != "runtime.describe":
+            return await self.peer.request(method, params, timeout=timeout)
+        params = {**(params or {}), "logging": self.trace_attributes}
+        if self.peer.tracing:
+            params["tracing"] = self.trace_attributes
+        if self.service_log:
+            params["local_logging"] = {"debug": self.service_log.worker_debug}
+        result = await self.peer.request(method, params, timeout=timeout)
+        self.framed_logs = result.get("framed_logs") is True
+        return result
 
     async def close(self, timeout=10, *, activated=True, allow_exited=False):
         # A crashed worker may be replaced only after its entire process group

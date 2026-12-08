@@ -244,7 +244,8 @@ async def test_activation_error_identifies_the_worker_in_quiet_mode(tmp_path, ca
             assert operation["error"]["code"] == "handler_failed"
         finally:
             await host.close()
-    assert capsys.readouterr().err.splitlines() == [
+    assert sorted(capsys.readouterr().err.splitlines()) == [
+        "ERROR  fragile  Plugin operation failed",
         "ERROR  fragile  Startup failed · activation exploded",
     ]
 

@@ -35,6 +35,7 @@ from .packages import Packages, floating_index_source, index_source, source_file
 from .process import WorkerProcess, group_exists, process_inventory, stop_group
 from .redaction import redact, secret_values
 from .selection import prepare_selection
+from .service_logging import ServiceLogger
 from .state import CoreState, StateSettings
 from .stores import RetainedStores
 from .web_access import WebAccess
@@ -1207,6 +1208,9 @@ class Host:
             lambda method, params: self.worker_call(runtime, method, params),
             cwd=self.home,
             host_token=f"{self.host_run}/{name}/{generation}",
+            service_log=self.console
+            if isinstance(self.console, ServiceLogger)
+            else None,
             tracing=self.tracing,
             trace_attributes={
                 "service.name": f"toolframe.plugin.{name}",

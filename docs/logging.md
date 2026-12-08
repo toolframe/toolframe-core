@@ -11,6 +11,7 @@ To keep the terminal quiet while recording detailed events to a file:
 [logging]
 level = "WARNING"
 http_access = false
+worker_output = false
 
 [logging.stdio]
 enabled = true
@@ -39,6 +40,7 @@ TOOLFRAME_LOGGING_STDIO_ENABLED=true TOOLFRAME_LOGGING_STDIO_LEVEL=DEBUG toolfra
 | --- | --- | --- |
 | `level` | `TOOLFRAME_LOGGING_LEVEL` | `WARNING` |
 | `http_access` | `TOOLFRAME_LOGGING_HTTP_ACCESS` | `false` |
+| `worker_output` | `TOOLFRAME_LOGGING_WORKER_OUTPUT` | `false` |
 | `stdio.enabled` | `TOOLFRAME_LOGGING_STDIO_ENABLED` | `true` |
 | `stdio.level` | `TOOLFRAME_LOGGING_STDIO_LEVEL` | Inherit `level` |
 | `stdio.format` | `TOOLFRAME_LOGGING_STDIO_FORMAT` | `text` |
@@ -65,6 +67,19 @@ requests. Access log paths omit the query string. Records pass through Core’s
 redaction of known credentials before reaching either output. Application code
 should keep sensitive business data out of log messages.
 
+Managed workers forward SDK log records, including `context.log`, with their
+plugin ID and generation. Core keeps their original message, UTC timestamp,
+call-site attributes and trace context. With a worker SDK that supports local
+log forwarding, selecting `DEBUG` on either enabled output also enables local
+worker DEBUG records. Older worker environments can forward their existing
+INFO and higher context records.
+
+Set `worker_output = true` to include other worker stderr and redirected
+stdout lines as INFO. The worker's JSON-RPC channel is separate. Forwarding
+accepts records up to 1 MiB. Longer lines contribute their final 4096 bytes
+when raw output is enabled. `toolframe plugin logs ID` continues to show the worker's last 200
+lines, each with up to 4096 bytes, independently of the output settings.
+
 OpenTelemetry export uses its own threshold, `TOOLFRAME_LOGS_LEVEL`.
 See [structured log export](tracing.md#export-structured-logs) for that setup.
 
@@ -84,5 +99,5 @@ disable that limit. Cleanup matches the service's archive names for this log pat
 One running service owns each log path. If the file cannot be opened at
 startup, the CLI reports the path and exits with a nonzero status. A write
 failure during service emits one stderr diagnostic and retries after 60
-seconds. Other outputs and the service continue operating. Events missed by
-the file during that interval are not replayed.
+seconds. Other outputs and the service continue operating. File recording
+resumes with the next event after recovery.

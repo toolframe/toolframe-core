@@ -128,6 +128,7 @@ class FileLogOutput(LogOutput):
 class LoggingSettings(Model):
     level: LogLevel = "WARNING"
     http_access: bool = False
+    worker_output: bool = False
     stdio: LogOutput = Field(default_factory=LogOutput)
     file: FileLogOutput = Field(default_factory=FileLogOutput)
 
