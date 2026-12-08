@@ -334,8 +334,7 @@ def main():
                     server.wait(timeout=40)
                     assert (
                         server.returncode in (0, -signal.SIGTERM)
-                        and "Application shutdown complete."
-                        in Path(log.name).read_text()
+                        and "Stopped." in Path(log.name).read_text().splitlines()
                     ), f"Server shutdown failed: {server.returncode}"
     cold = {
         **environment,

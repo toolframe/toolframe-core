@@ -516,60 +516,47 @@ def _require_application_home(config):
 
 
 def _serve(config, *, listen_host=None):
-    return asyncio.run(_serve_async(config, listen_host=listen_host))
+    try:
+        return asyncio.run(_serve_async(config, listen_host=listen_host))
+    except KeyboardInterrupt:
+        # An interrupt before the server takes ownership, or a forced second one.
+        return 130
 
 
 async def _serve_async(config, *, listen_host=None):
     # Host owns the invalid-config fallback and is the only host constructed by
     # the CLI. Its application is therefore the source of the listen address.
     from .api import create_app
+    from .foreground import ForegroundServer, console_logging
     from .host import Host
 
-    control = await Host.create(config.home, listen_host=listen_host)
-    application = control.composition.application
-    host = control.listen_host
-    authority = f"[{host}]" if ":" in host else host
-    print(
-        f"Toolframe Core {__version__}\n"
-        f"Application home: {config.home}\n"
-        f"Configuration: {config.path}\n"
-        f"Application: {application.name} ({application.id})",
-        flush=True,
-    )
-    if control.configuration_error:
-        print(
-            "Application not ready: configuration is missing or invalid; "
-            "management recovery remains available. Repair the selected configuration "
-            "before applying changes.",
-            file=sys.stderr,
-            flush=True,
+    with console_logging() as console:
+        control = await Host.create(
+            config.home, listen_host=listen_host, console=console
         )
-    print(
-        f"Toolframe: {http_url(client_host(host), application.port)} "
-        f"· listening on {authority}:{application.port} · management token: "
-        f"{config.home / '.toolframe/management.token'}",
-        flush=True,
-    )
-    print(
-        "Check application readiness with 'toolframe status --check' "
-        "from the application home.",
-        flush=True,
-    )
-    server = uvicorn.Server(
-        uvicorn.Config(
-            create_app(control),
-            host=host,
-            port=application.port,
-            log_level="info",
-            access_log=False,
-            proxy_headers=False,
-        )
-    )
-    try:
-        await server.serve()
-    finally:
-        await control.close()
-    return 0
+        try:
+            if control.configuration_error:
+                console.warning(
+                    "Application not ready: configuration is missing or invalid. "
+                    "Repair %s to restore service. Management recovery remains available.",
+                    config.path,
+                )
+            server = ForegroundServer(
+                uvicorn.Config(
+                    create_app(control),
+                    host=control.listen_host,
+                    port=control.composition.application.port,
+                    log_config=None,
+                    lifespan="on",
+                    access_log=False,
+                    proxy_headers=False,
+                ),
+                control,
+            )
+            await server.serve()
+            return 0 if server.stopped_cleanly else 4
+        finally:
+            await control.close()
 
 
 def _operation_params(arguments, *, exclude=()):
@@ -734,7 +721,7 @@ def run(arguments):
 
         try:
             skill = _install_skill(arguments, config.home, upgrade_only=True)
-            if skill["status"] != "unchanged":
+            if skill["status"] == "preserved":
                 print(installation_message(skill), file=sys.stderr)
         except (OSError, ValueError, PluginError) as error:
             # Authoring guidance must not prevent management and recovery startup.
@@ -854,7 +841,8 @@ def run(arguments):
 
 def main(argv=None):
     try:
-        arguments = parser().parse_args(argv)
+        cli = parser()
+        arguments = cli.parse_args(argv)
         return run(arguments)
     except (PluginError, httpx.HTTPError, OSError, ValueError) as error:
         value = _failure_payload(error)

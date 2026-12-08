@@ -332,7 +332,8 @@ def test_serve_refreshes_clean_skill_and_retains_changed_upgrade(
     monkeypatch.setattr(cli, "_serve", lambda config, **kwargs: 0)
     bump_bundle(mutable_bundle)
     assert cli.main(["--home", str(home), "serve"]) == 0
-    assert "updated (0.2.0)" in capsys.readouterr().err
+    assert capsys.readouterr().err == ""
+    assert install_skill(home)["status"] == "unchanged"
     reference = destination / "references/design.md"
     reference.write_text("User rules\n")
     (mutable_bundle / "references/design.md").write_text("Another bundle change\n")
