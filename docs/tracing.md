@@ -102,7 +102,7 @@ new dependency profile: the existing tracing extra contains the log exporter.
 | `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | Log exporter authentication; generic `OTEL_EXPORTER_OTLP_HEADERS` is the fallback. |
 | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Only `http/protobuf`; generic `OTEL_EXPORTER_OTLP_PROTOCOL` is the fallback. |
 | `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` | Seconds in `(0, 5]`; default `2`, with generic `OTEL_EXPORTER_OTLP_TIMEOUT` as the fallback. |
-| `TOOLFRAME_LOGS_LEVEL` | Minimum export level: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; default `INFO`. Local JSON output remains at `INFO`. |
+| `TOOLFRAME_LOGS_LEVEL` | Minimum OTLP export level. Accepts `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` and defaults to `INFO`. Local outputs use their own configured levels. |
 | `OTEL_BLRP_MAX_QUEUE_SIZE` | Maximum queued records per process; default `512`. |
 | `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE` | Default `128`, capped by queue size. Must be positive and no larger than the queue. |
 | `OTEL_BLRP_SCHEDULE_DELAY` | Batch interval in milliseconds; default `1000`. |

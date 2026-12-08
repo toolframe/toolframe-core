@@ -116,6 +116,9 @@ class Host:
         # The host's independent OTLP handler keeps the original records.
         for handler in self.logging.handlers:
             if isinstance(handler, logging.StreamHandler):
+                # Enrich records at their source before forwarding to local outputs.
+                for record_filter in handler.filters:
+                    self.logging.logger.addFilter(record_filter)
                 self.logging.logger.removeHandler(handler)
         self.logging.logger.parent = console
 
