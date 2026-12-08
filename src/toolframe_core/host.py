@@ -35,6 +35,7 @@ from .packages import Packages, floating_index_source, index_source, source_file
 from .process import WorkerProcess, group_exists, process_inventory, stop_group
 from .redaction import redact, secret_values
 from .selection import prepare_selection
+from .service_logging import ServiceLogger
 from .state import CoreState, StateSettings
 from .stores import RetainedStores
 from .web_access import WebAccess
@@ -95,14 +96,9 @@ class Host:
                 listen_host=listen_host,
                 state_settings=state_settings,
             )
-            host.console = console
+            host.console = None
             if console is not None:
-                # Route local records to the foreground handler. The session's
-                # separate telemetry handler still receives the original records.
-                for handler in host.logging.handlers:
-                    if isinstance(handler, logging.StreamHandler):
-                        host.logging.logger.removeHandler(handler)
-                host.logging.logger.parent = console
+                host.attach_console(console)
             return host
         except BaseException:
             if getattr(host, "logging", None):
@@ -114,6 +110,17 @@ class Host:
             if getattr(host, "lock", None):
                 host.lock.close()
             raise
+
+    def attach_console(self, console):
+        self.console = console
+        # The host's independent OTLP handler keeps the original records.
+        for handler in self.logging.handlers:
+            if isinstance(handler, logging.StreamHandler):
+                # Enrich records at their source before forwarding to local outputs.
+                for record_filter in handler.filters:
+                    self.logging.logger.addFilter(record_filter)
+                self.logging.logger.removeHandler(handler)
+        self.logging.logger.parent = console
 
     async def _initialize(
         self, home, *, scratch=False, listen_host=None, state_settings=None
@@ -1204,6 +1211,9 @@ class Host:
             lambda method, params: self.worker_call(runtime, method, params),
             cwd=self.home,
             host_token=f"{self.host_run}/{name}/{generation}",
+            service_log=self.console
+            if isinstance(self.console, ServiceLogger)
+            else None,
             tracing=self.tracing,
             trace_attributes={
                 "service.name": f"toolframe.plugin.{name}",

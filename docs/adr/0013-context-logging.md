@@ -16,10 +16,11 @@ Pages use the same interface with additional owner labels. The runtime binds
 plugin identity, async call context and Python call-site fields; authors can bind
 additional immutable labels. Core instances own separate logger handlers.
 
-Embedded Core hosts and workers emit local JSON records. The foreground CLI
-selects a human-readable local handler independently of the export handler.
-Worker stdout redirection protects the protocol, and raw stream output stays
-local. An explicit OTLP logs
+Embedded Core hosts and workers emit local JSON records. A foreground Core
+negotiates framed JSON records on the worker stderr pipe, preserving worker
+identity and call-site data for the configured local outputs. The JSON-RPC
+channel remains dedicated to protocol traffic. Operators can opt into raw
+worker output separately. An explicit OTLP logs
 exporter uses the existing optional telemetry dependencies and process resource.
 Active trace context is attached when the record is emitted. Logging levels are
 independent of trace sampling. Queue ownership, shutdown and deployment settings

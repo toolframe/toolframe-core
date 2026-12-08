@@ -9,11 +9,19 @@ import secrets
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import tomlkit
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from toolframe_sdk import PluginError
 
 from .network import bind_host
@@ -95,6 +103,61 @@ class RuntimeSettings(Model):
         return value
 
 
+LogLevel = Annotated[
+    Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+    BeforeValidator(lambda value: value.upper() if isinstance(value, str) else value),
+]
+
+
+class LogOutput(Model):
+    enabled: bool = True
+    format: Literal["text", "jsonl"] = "text"
+    level: LogLevel | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class FileLogOutput(LogOutput):
+    enabled: bool = False
+    format: Literal["text", "jsonl"] = "jsonl"
+    path: str = Field(default=".toolframe/logs/toolframe.log", min_length=1)
+    rotation: Literal["size", "daily", "size_or_daily"] = "size_or_daily"
+    max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    max_archives: int = Field(default=10, ge=0)
+    retention_days: int = Field(default=7, ge=0)
+
+
+class LoggingSettings(Model):
+    level: LogLevel = "WARNING"
+    http_access: bool = False
+    worker_output: bool = False
+    stdio: LogOutput = Field(default_factory=LogOutput)
+    file: FileLogOutput = Field(default_factory=FileLogOutput)
+
+    def with_environment(self, environ):
+        values = self.model_dump()
+        for section, model in (("", self), ("stdio", self.stdio), ("file", self.file)):
+            target = values[section] if section else values
+            for field in type(model).model_fields:
+                if field in {"stdio", "file"}:
+                    continue
+                key = "_".join(
+                    part
+                    for part in ("TOOLFRAME_LOGGING", section.upper(), field.upper())
+                    if part
+                )
+                if key in environ:
+                    target[field] = environ[key]
+        try:
+            return type(self).model_validate(values)
+        except ValidationError as error:
+            detail = error.errors()[0]
+            key = "TOOLFRAME_LOGGING_" + "_".join(
+                str(part).upper() for part in detail["loc"]
+            )
+            raise PluginError(
+                "configuration_invalid", f"{key}: {detail['msg']}"
+            ) from error
+
+
 class PackageSettings(Model):
     find_links: list[str] = Field(default_factory=list)
     index_url: str = "https://pypi.org/simple"
@@ -161,6 +224,7 @@ class Composition(Model):
     bindings: dict[str, str] = Field(default_factory=dict)
     required_capabilities: list[str] = Field(default_factory=list)
     runtime: RuntimeSettings = Field(default_factory=RuntimeSettings)
+    logging: LoggingSettings = Field(default_factory=LoggingSettings)
     packages: PackageSettings = Field(default_factory=PackageSettings)
     access: AccessPolicy = Field(default_factory=AccessPolicy)
     mcp_access: McpAccessPolicy = Field(default_factory=McpAccessPolicy)

@@ -1,8 +1,6 @@
 """Terminal output and lifecycle of the foreground HTTP server."""
 
 import asyncio
-import logging
-import os
 import signal
 import sys
 from contextlib import contextmanager
@@ -11,66 +9,7 @@ import uvicorn
 
 from . import __version__
 from .network import client_host, http_url
-
-
-def _style(text, code, stream):
-    if stream.isatty() and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb":
-        return f"\033[{code}m{text}\033[0m"
-    return text
-
-
-_PROBLEMS = {
-    "failed": ("ERROR", "Worker failed"),
-    "blocked": ("WARN", "Required plugin unavailable"),
-    "cleanup_failed": ("ERROR", "Worker cleanup failed"),
-}
-
-
-class ConsoleFormatter(logging.Formatter):
-    def format(self, record):
-        fields = record.__dict__
-        state = fields.get("toolframe.plugin.state")
-        plugin = fields.get("toolframe.target.plugin.id")
-        level = "WARN" if record.levelno == logging.WARNING else record.levelname
-        if state in _PROBLEMS:
-            level, fallback = _PROBLEMS[state]
-            reason = fields.get("error.type", fallback).replace("_", " ")
-            message = f"{state} · {reason}"
-        else:
-            message = state or " ".join(super().format(record).splitlines())
-        if level in {"WARN", "ERROR", "CRITICAL"}:
-            level = _style(level, 33 if level == "WARN" else 31, sys.stderr)
-        return "  ".join(part for part in (level, plugin, message) if part)
-
-
-@contextmanager
-def console_logging():
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(ConsoleFormatter())
-    handler.addFilter(
-        lambda record: (
-            record.levelno >= logging.WARNING
-            or record.__dict__.get("toolframe.plugin.state") in _PROBLEMS
-        )
-    )
-    console = logging.Logger("toolframe.console")  # noqa: LOG001 - private to this invocation
-    console.addHandler(handler)
-    server_log = logging.getLogger("uvicorn.error")
-    handlers, level, propagate = (
-        server_log.handlers,
-        server_log.level,
-        server_log.propagate,
-    )
-    server_log.handlers = [handler]
-    server_log.setLevel(logging.WARNING)
-    server_log.propagate = False
-    try:
-        yield console
-    finally:
-        server_log.handlers = handlers
-        server_log.setLevel(level)
-        server_log.propagate = propagate
-        handler.close()
+from .service_logging import style
 
 
 def print_startup(control, port):
@@ -84,8 +23,8 @@ def print_startup(control, port):
     )
     url = http_url(client_host(host), port)
     lines = [
-        f"{_style(application.name, 1, sys.stdout)} · Toolframe Core {__version__}",
-        _style(url, 36, sys.stdout),
+        f"{style(application.name, 1, sys.stdout)} · Toolframe Core {__version__}",
+        style(url, 36, sys.stdout),
         f"Enabled plugins  {enabled}",
         "Ctrl+C to stop",
     ]
@@ -105,6 +44,14 @@ class ForegroundServer(uvicorn.Server):
                 port = self.servers[0].sockets[0].getsockname()[1]
                 self.control.write_endpoint(port)
             print_startup(self.control, port)
+            self.control.log.debug(
+                "Serving %s from %s, configuration %s, listening on %s, management credentials file %s. Check readiness with toolframe status --check",
+                self.control.composition.application.id,
+                self.control.home,
+                self.control.config.path,
+                http_url(self.control.listen_host, port),
+                self.control.home / ".toolframe/management.token",
+            )
 
     def handle_exit(self, sig, frame):
         if not self.should_exit:

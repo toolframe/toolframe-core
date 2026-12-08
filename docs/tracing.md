@@ -80,7 +80,8 @@ automatically enabled.
 Plugins use `context.log` (or `self.log` on the base `Plugin`) for standard Python
 logging with plugin identity and function/call labels. Workers and embedded Core
 hosts emit local JSON records. The foreground CLI formats Core events for the
-terminal and displays warnings, errors and plugin failures. To export
+terminal and can write them to a rotating file. Configure these outputs in the
+[local logging settings](logging.md). To export
 structured records, add the following environment variables to the tracing setup.
 
 ```sh
@@ -101,7 +102,7 @@ new dependency profile: the existing tracing extra contains the log exporter.
 | `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | Log exporter authentication; generic `OTEL_EXPORTER_OTLP_HEADERS` is the fallback. |
 | `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Only `http/protobuf`; generic `OTEL_EXPORTER_OTLP_PROTOCOL` is the fallback. |
 | `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` | Seconds in `(0, 5]`; default `2`, with generic `OTEL_EXPORTER_OTLP_TIMEOUT` as the fallback. |
-| `TOOLFRAME_LOGS_LEVEL` | Minimum export level: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; default `INFO`. Local JSON output remains at `INFO`. |
+| `TOOLFRAME_LOGS_LEVEL` | Minimum OTLP export level. Accepts `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` and defaults to `INFO`. Local outputs use their own configured levels. |
 | `OTEL_BLRP_MAX_QUEUE_SIZE` | Maximum queued records per process; default `512`. |
 | `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE` | Default `128`, capped by queue size. Must be positive and no larger than the queue. |
 | `OTEL_BLRP_SCHEDULE_DELAY` | Batch interval in milliseconds; default `1000`. |

@@ -21,8 +21,8 @@ from test_host import fixture_source, operate
 
 from toolframe_core.api import create_app
 from toolframe_core.config import ConfigFile, atomic_write
-from toolframe_core.foreground import console_logging
 from toolframe_core.host import Host, Runtime
+from toolframe_core.service_logging import console_logging
 
 
 @pytest.fixture
@@ -416,3 +416,25 @@ async def test_context_logs_are_opt_in_correlated_and_isolated(
     assert "local-only" not in serialized
     assert "payload-secret" not in serialized
     assert "exporter-secret" not in serialized
+
+
+async def test_foreground_json_keeps_trace_context_without_a_log_exporter(
+    tmp_path, monkeypatch, collector, capsys
+):
+    from toolframe_core.config import LoggingSettings
+
+    monkeypatch.setenv("TOOLFRAME_TRACING_ENABLED", "true")
+    ConfigFile(tmp_path).initialize()
+    settings = LoggingSettings(stdio={"format": "jsonl"})
+    with console_logging(settings) as console:
+        host = await Host.create(tmp_path, console=console)
+        try:
+            with host.tracing.span("local record") as span:
+                host.log.warning("Correlated record")
+                context = span.get_span_context()
+        finally:
+            await host.close()
+    event = json.loads(capsys.readouterr().err)
+    assert event["trace_id"] == f"{context.trace_id:032x}"
+    assert event["span_id"] == f"{context.span_id:016x}"
+    assert not collector.logs

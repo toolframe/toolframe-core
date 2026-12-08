@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import time
 import urllib.parse
@@ -526,15 +527,21 @@ def _serve(config, *, listen_host=None):
 async def _serve_async(config, *, listen_host=None):
     # Host owns the invalid-config fallback and is the only host constructed by
     # the CLI. Its application is therefore the source of the listen address.
-    from .api import create_app
-    from .foreground import ForegroundServer, console_logging
-    from .host import Host
+    from contextlib import ExitStack
 
-    with console_logging() as console:
-        control = await Host.create(
-            config.home, listen_host=listen_host, console=console
-        )
+    from .api import create_app
+    from .foreground import ForegroundServer
+    from .host import Host
+    from .service_logging import console_logging
+
+    control = await Host.create(config.home, listen_host=listen_host)
+    with ExitStack() as outputs:
         try:
+            settings = control.composition.logging.with_environment(os.environ)
+            console = outputs.enter_context(
+                console_logging(settings, home=control.home, redact=control.redact)
+            )
+            control.attach_console(console)
             if control.configuration_error:
                 console.warning(
                     "Application not ready: configuration is missing or invalid. "
@@ -548,7 +555,7 @@ async def _serve_async(config, *, listen_host=None):
                     port=control.composition.application.port,
                     log_config=None,
                     lifespan="on",
-                    access_log=False,
+                    access_log=settings.http_access,
                     proxy_headers=False,
                 ),
                 control,
