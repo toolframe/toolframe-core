@@ -25,7 +25,8 @@ prek run --all-files
 The Ruff version and checked paths are pinned in
 [the hook configuration](.pre-commit-config.yaml); the Python rules remain in
 [pyproject.toml](pyproject.toml). CI uses these same hooks on all tracked files
-within their configured paths. Package, integration, and release validation starts
+within their configured paths, including linting the basic template's
+project metadata. Package, integration, and release validation starts
 after the quality checks pass; see [CI checks](docs/ci.md).
 
 ## Branches and commits

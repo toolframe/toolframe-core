@@ -16,7 +16,9 @@ repos:
     rev: v0.16.8
     hooks:
       - id: ruff-check
-        types_or: [python, pyi]
+        types_or: [python, pyi, jupyter, toml]
+        # Ruff's directory checks also lint notebook and project metadata inputs.
+        exclude: '(^|/)(?!pyproject\.toml$)[^/]+\.toml$'
         files: '^(src/|tests/|scripts/(build-launcher\.py$|verify-release\.py$|verify-skill\.py$|verify-scaffold\.py$|verification_workspace\.py$|check-authoring-catalog\.py$|check_branch_name\.py$|ci/))'
       - id: ruff-format
         types_or: [python, pyi]
