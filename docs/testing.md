@@ -178,3 +178,19 @@ separate application verification.
 Internal host tests construct hosts with `await Host.create(...)` and await journal
 and management methods. SQLite-only migration tests may inspect `SQLiteCoreState`
 directly; production callers use the asynchronous `CoreState` interface.
+
+
+## Windows container startup
+
+On a Windows Server 2022 Docker host, prepare the launcher's `build/launcher-dist`
+and `build/launcher-inputs/validation-wheels` outputs with the Windows launcher
+workflow. With `uvx.exe` on the host PATH, run:
+
+```powershell
+.\scripts\ci\check-windows-container.ps1
+```
+
+The Server Core container starts with an empty runtime cache. The standalone
+executable downloads uv and Python and installs the candidate Core package.
+The test then starts the same app with the downloaded executable and with uvx,
+checks readiness and exclusive ownership, and sends a console interrupt.

@@ -82,6 +82,15 @@ jobs:
           uv tool run --from twine==7.0.0 twine check --strict build/launcher-dist/wheels/*
           python scripts/ci/check-launcher-wheel.py --output build/launcher-dist \
             --wheelhouse build/launcher-inputs/validation-wheels --index build/launcher-inputs/index
+      - name: Exercise Windows file ownership and process supervision
+        if: runner.os == 'Windows'
+        run: |
+          wheels=build/launcher-inputs/validation-wheels
+          uv run --no-project --isolated --python 3.14.7 --find-links "$wheels" --with "$wheels"/toolframe_core-*.whl --with pytest --with pytest-asyncio python -m pytest --asyncio-mode=auto -q tests/test_portable_paths.py tests/test_platform_files.py tests/test_process.py
+      - name: Start the standalone download and uvx in Windows Server Core Docker
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/check-windows-container.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launcher-wheel-${{ matrix.target }}

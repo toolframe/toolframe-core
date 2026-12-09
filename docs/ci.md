@@ -25,7 +25,9 @@ and exercises Core journals, failure recovery and simultaneous SQLite/PostgreSQL
 workers. This dedicated job requires every selected test to run and retains
 the JUnit report with its validation evidence.
 `launcher.yml` builds and exercises native wheels on macOS ARM64, macOS Intel,
-Linux ARM64 and Linux x86-64. Linux wheels use manylinux 2.28 containers. Each job
+Linux ARM64, Linux x86-64 and Windows x64. The Windows runner also starts the raw
+release executable and the uvx wheel in a clean Server Core LTSC 2022 Docker
+container. Linux wheels use manylinux 2.28 containers. Each job
 has a fresh workspace and uploads only its own validated artifacts.
 
 The independent `PR policy` check validates the current pull request title.
