@@ -34,7 +34,7 @@ def main():
         args.python,
         "toolframe",
     ]
-    with tempfile.TemporaryDirectory(prefix="toolframe startup ") as tmp:
+    with tempfile.TemporaryDirectory(prefix="Toolframe 測試 ") as tmp:
         home = Path(tmp)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))

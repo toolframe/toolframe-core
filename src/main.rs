@@ -239,7 +239,7 @@ async fn main() -> Result<()> {
     drop(lock);
     let mut command = Command::new(&python);
     command
-        .args(["-I", "-m", "toolframe_core.cli"])
+        .args(["-I", "-X", "utf8", "-m", "toolframe_core.cli"])
         .args(forwarded)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())

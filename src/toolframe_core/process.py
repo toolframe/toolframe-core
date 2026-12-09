@@ -87,6 +87,8 @@ class WorkerProcess:
         process = await processes.spawn(
             str(python),
             "-I",
+            "-X",
+            "utf8",
             "-u",
             "-m",
             "toolframe_sdk.worker",

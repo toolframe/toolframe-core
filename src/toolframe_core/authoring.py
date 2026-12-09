@@ -287,6 +287,8 @@ async def execute(packages, dist, request):
         await command(
             packages.home / environment["python"],
             "-I",
+            "-X",
+            "utf8",
             runner,
             request_file,
             cwd=temporary,
