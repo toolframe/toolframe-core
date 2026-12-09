@@ -253,7 +253,7 @@ def atomic_write(path: Path, content: str, *, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        with os.fdopen(descriptor, "w") as handle:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             os.fchmod(handle.fileno(), mode)
             handle.write(content)
             handle.flush()
@@ -284,10 +284,10 @@ class ConfigFile:
 
     def read(self):
         try:
-            text = self.path.read_text()
-            document = tomlkit.parse(text)
+            content = self.path.read_bytes()
+            document = tomlkit.parse(content.decode("utf-8"))
             return Composition.model_validate(document.unwrap()), hashlib.sha256(
-                text.encode()
+                content
             ).hexdigest()
         except (OSError, ValueError) as error:
             raise PluginError("configuration_invalid", str(error)) from error
@@ -309,7 +309,7 @@ class ConfigFile:
     def edit(self, expected_revision, change):
         if self.revision != expected_revision:
             raise PluginError("stale_plan", "toolframe.toml changed after planning")
-        document = tomlkit.parse(self.path.read_text())
+        document = tomlkit.parse(self.path.read_text(encoding="utf-8"))
         change(document)
         value = Composition.model_validate(document.unwrap())
         # Recheck immediately before rename; host lock serializes managed writers.
