@@ -29,6 +29,7 @@ from packaging.version import Version
 from toolframe_sdk import PluginError
 
 from ._paths import VENV_PYTHON, expand_url
+from ._platform import files as platform_files
 from .config import Composition, ConfigFile, HostLock, validate_plugin_id
 from .state import StateSettings
 
@@ -168,7 +169,7 @@ def _path(home, value, *, required=True):
     current = home
     for part in PurePosixPath(relative).parts:
         current = current / part
-        if current.is_symlink():
+        if current.is_symlink() or current.is_junction():
             _fail(message="Symlinks are not supported in snapshot state")
     if required and not current.is_file():
         _fail(message="A required application file is missing")
@@ -717,7 +718,7 @@ def _inventory(home):
             relative = f".toolframe/secrets/{owner}/{name}.key"
             path = _path(home, relative, required=False)
             if path.exists():
-                if not path.is_file() or path.stat().st_mode & 0o077:
+                if not path.is_file() or not platform_files.private(path):
                     _fail(
                         message="Retained private keys require owner-only regular files"
                     )
@@ -745,7 +746,7 @@ def _inventory(home):
         for path in sorted(directory.iterdir()):
             relative = path.relative_to(home).as_posix()
             mode = path.lstat().st_mode
-            if stat.S_ISLNK(mode):
+            if stat.S_ISLNK(mode) or path.is_junction():
                 _fail(message="Symlinks are not supported in snapshot state")
             parts = PurePosixPath(relative).parts
             if (
@@ -774,7 +775,7 @@ def _inventory(home):
                     ".toolframe/secrets/"
                 ):
                     role = "retained_key"
-                    if mode & 0o077:
+                    if not platform_files.private(path):
                         _fail(
                             message="Retained credentials require owner-only regular files"
                         )

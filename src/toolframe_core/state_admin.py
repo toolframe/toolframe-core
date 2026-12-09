@@ -7,11 +7,11 @@ import json
 import os
 import re
 import secrets
-import stat
 from pathlib import Path
 
 from toolframe_sdk import PluginError
 
+from ._platform import files
 from ._state_postgres import (
     SCHEMA_SQL,
     SCHEMA_VERSION,
@@ -178,13 +178,8 @@ def run(arguments):
     if arguments.action == "run":
         path = Path(arguments.env_file)
         try:
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as handle:
-                info = os.fstat(handle.fileno())
-                if (
-                    not stat.S_ISREG(info.st_mode)
-                    or info.st_mode & 0o077
-                    or info.st_uid != os.getuid()
-                ):
+            with os.fdopen(files.open_regular(path)) as handle:
+                if not files.private(handle.fileno(), owned=True):
                     raise ValueError
                 values = json.load(handle)
             if (
@@ -215,9 +210,7 @@ def run(arguments):
         destination.parent.mkdir(parents=True, exist_ok=True)
         # Reserve the output before making database changes. No credential file is overwritten.
         try:
-            descriptor = os.open(
-                destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-            )
+            descriptor = files.create_private(destination)
         except OSError:
             raise PluginError(
                 "core_state_output_exists", "Use a new private output file"

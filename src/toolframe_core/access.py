@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from toolframe_sdk import SYSTEM_SCOPES, PluginError, Principal
 
+from ._platform import files
 from .config import atomic_write
 from .network import loopback
 
@@ -501,10 +502,11 @@ class Access:
                         "Restore the plugin private key from the application backup",
                     )
                 atomic_write(path, secrets.token_hex(32))
-                path.parent.chmod(0o700)
-            if path.stat().st_mode & 0o077:
+                files.protect(path.parent, directory=True)
+            if not files.private(path):
                 raise PluginError(
-                    "secret_permissions", "Private key must have mode 0600"
+                    "secret_permissions",
+                    "Private key must be accessible only to its owner",
                 )
             value = path.read_text().strip()
             if len(value) != 64:

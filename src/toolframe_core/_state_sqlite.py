@@ -11,6 +11,8 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from toolframe_sdk import PluginError
 
+from ._platform import files
+
 
 def encode(value):
     return json.dumps(value, separators=(",", ":"), allow_nan=False)
@@ -31,7 +33,7 @@ class SQLiteCoreState:
         path = home / "data" / "core.sqlite"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(path)
-        path.chmod(0o600)
+        files.protect(path)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA busy_timeout=5000")

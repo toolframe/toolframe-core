@@ -1,6 +1,5 @@
 """Single-writer service log with size and UTC rotation and bounded archives."""
 
-import fcntl
 import logging
 import os
 import re
@@ -10,6 +9,8 @@ import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+
+from ._platform import files
 
 
 class RotatingLogFile(logging.Handler):
@@ -27,7 +28,7 @@ class RotatingLogFile(logging.Handler):
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.lease = self._file(self.path.with_name(self.path.name + ".lock"))
-            fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            files.lock(self.lease, blocking=False)
             self._open()
             self._maintain(time.time())
         except (OSError, ValueError) as error:
@@ -36,8 +37,7 @@ class RotatingLogFile(logging.Handler):
 
     @staticmethod
     def _file(path):
-        flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        stream = os.fdopen(os.open(path, flags, 0o600), "ab", buffering=0)
+        stream = os.fdopen(files.open_regular(path, append=True), "ab", buffering=0)
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             stream.close()
             raise OSError(f"Expected a regular file: {path}")

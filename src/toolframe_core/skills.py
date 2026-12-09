@@ -1,6 +1,5 @@
 """Versioned, project-local agent guidance with protection for customized copies."""
 
-import fcntl
 import hashlib
 import json
 import re
@@ -13,6 +12,8 @@ from pathlib import Path
 
 import yaml
 from toolframe_sdk import PluginError
+
+from ._platform import files as platform_files
 
 SKILL_NAME = "toolframe-plugin-design"
 RECEIPT = ".toolframe-install.json"
@@ -120,7 +121,7 @@ def install_skill(
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Cooperating launches/installers must compare and publish under one lock.
     with (destination.parent / f".{SKILL_NAME}.lock").open("a") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        platform_files.lock(lock, blocking=True)
         with as_file(bundled_skill()) as source:
             document = (source / "SKILL.md").read_text()
             match = re.match(
