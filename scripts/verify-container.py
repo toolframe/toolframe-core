@@ -9,11 +9,16 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from ci import installed_locks
 
-def docker(*args, check=True, timeout=300):
+SECURITY = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges:true")
+
+
+def docker(*args, check=True, timeout=300, input_text=None):
     result = subprocess.run(
         ["docker", *map(str, args)],
         capture_output=True,
+        input=input_text,
         text=True,
         timeout=timeout,
         check=False,
@@ -37,6 +42,49 @@ def wait_healthy(container, timeout=120):
         time.sleep(1)
 
 
+def start_application(image, platform, container, volume, *, offline, install=()):
+    common = [
+        "run",
+        "-d",
+        "--platform",
+        platform,
+        *SECURITY,
+        "--name",
+        container,
+        "-v",
+        f"{volume}:/data",
+    ]
+    if offline:
+        docker(
+            *common,
+            "--network",
+            "none",
+            image,
+            "--offline",
+            "serve",
+            "--host",
+            "0.0.0.0",
+        )
+    else:
+        docker(*common, *install, "-p", "127.0.0.1::9876", image)
+
+
+def installed_dependency_evidence(container, index, plugins):
+    # The shipped image needs only its Python interpreter to read its real locks.
+    response = docker(
+        "exec",
+        "-i",
+        container,
+        "/opt/toolframe/python3",
+        "-I",
+        "-",
+        "/opt/toolframe/runtime",
+        "/data",
+        input_text=Path(installed_locks.__file__).read_text(),
+    )
+    return installed_locks.verify(index, json.loads(response.stdout), plugins)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
@@ -47,6 +95,9 @@ def main():
     parser.add_argument("--scope", choices=("smoke", "full"), default="full")
     parser.add_argument("--expected-revision", help="Expected OCI source revision")
     parser.add_argument("--expected-version", help="Expected release version")
+    parser.add_argument(
+        "--dependency-index", type=Path, help="Verified CI first-party wheel index"
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -79,8 +130,7 @@ def verify(args):
         "/usr/local/lib/toolframe/healthcheck.py",
     ], healthcheck
     assert info["Config"]["StopSignal"] == "SIGTERM"
-    security = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges:true"]
-    run = ["run", "--rm", "--platform", args.platform, *security]
+    run = ["run", "--rm", "--platform", args.platform, *SECURITY]
     labels = info["Config"]["Labels"]
     version = labels["org.opencontainers.image.version"]
     if args.expected_version:
@@ -103,6 +153,8 @@ def verify(args):
         "import bz2, ctypes, importlib.util, lzma, os, pathlib, platform, sqlite3, ssl; "
         "assert os.getuid() == 65532; "
         "assert platform.python_version() == '3.14.7'; "
+        "assert not os.path.lexists('/opt/toolframe-ci-index'), 'CI wheel index remains in the image'; "
+        "assert 'UV_INDEX' not in os.environ and 'UV_INDEX_STRATEGY' not in os.environ, 'CI uv environment remains in the image'; "
         "assert not pathlib.Path('/data/toolframe.toml').exists(); "
         "assert not pathlib.Path('/data/.toolframe/management.token').exists(); "
         "assert importlib.util.find_spec('pip') is None; "
@@ -266,23 +318,29 @@ while pathlib.Path(f'/proc/{orphan}').exists():
 
     try:
         template = ["--template", "entry-register"] if args.scope == "full" else []
-        docker(*run, "-v", f"{volume}:/data", args.image, "init", *template)
-        docker(
-            "run",
-            "-d",
-            "--platform",
-            args.platform,
-            *security,
-            "--name",
-            container,
-            "-v",
-            f"{volume}:/data",
-            "-p",
-            "127.0.0.1::9876",
-            args.image,
+        install = []
+        if args.dependency_index and template:
+            install.extend(
+                [
+                    "--mount",
+                    f"type=bind,source={args.dependency_index.resolve()},target=/opt/toolframe-ci-index,readonly",
+                    "--env",
+                    "UV_INDEX=file:///opt/toolframe-ci-index",
+                    "--env",
+                    "UV_INDEX_STRATEGY=first-index",
+                ]
+            )
+        docker(*run, *install, "-v", f"{volume}:/data", args.image, "init", *template)
+        start_application(
+            args.image, args.platform, container, volume, offline=False, install=install
         )
         state = wait_ready()
         assert len(state["plugins"]) == (7 if template else 0), state
+        if args.dependency_index:
+            online_evidence = installed_dependency_evidence(
+                container, args.dependency_index, state["plugins"]
+            )
+            report.update(online_evidence)
         assert api("/_toolframe/v1/readiness")["ready"]
         pid1 = docker(
             "exec", container, "/usr/bin/ps", "-p", "1", "-o", "comm="
@@ -366,25 +424,19 @@ while pathlib.Path(f'/proc/{orphan}').exists():
         report["plugin_reload"] = True
         stop("online")
         # Recreate the container, retaining only /data. No runtime cache volume or network.
-        docker(
-            "run",
-            "-d",
-            "--platform",
-            args.platform,
-            *security,
-            "--name",
-            container,
-            "--network",
-            "none",
-            "-v",
-            f"{volume}:/data",
-            args.image,
-            "--offline",
-            "serve",
-            "--host",
-            "0.0.0.0",
-        )
-        wait_ready()
+        start_application(args.image, args.platform, container, volume, offline=True)
+        restored = wait_ready()
+        if args.dependency_index:
+            if (
+                installed_dependency_evidence(
+                    container, args.dependency_index, restored["plugins"]
+                )
+                != online_evidence
+            ):
+                raise ValueError(
+                    "Offline recreation changed the selected host or worker wheels"
+                )
+            report["offline_wheel_hashes_verified"] = True
         entries = api(service + "list_entries", {})
         assert entries["count"] == 1 and entries["entries"][0]["value"] == -2.5
         cli("status", "--json", "--check")

@@ -1,39 +1,30 @@
-"""Use explicit feature wheels and published dependencies in isolated package checks.
-
-Release CI can still supply its pinned sibling source checkouts. TFDEV_OUTPUT or
-TOOLFRAME_TEST_WHEELHOUSE selects the wheel-based package verification boundary.
-"""
+"""Select the actual wheel and source tree used by each Core integration fixture."""
 
 from __future__ import annotations
 
-import configparser
-import email
-import hashlib
 import json
 import os
-import urllib.request
-import zipfile
+import subprocess
+import sys
+import tempfile
+from functools import cache
 from pathlib import Path
 
-import tomlkit
+from packaging.utils import parse_wheel_filename
 
-ROOT = Path(__file__).resolve().parents[2]
-BUILD = Path(__file__).resolve().parents[1] / "build/package-fixtures"
-VERSIONS = {
-    "toolframe-sdk": "0.4.2",
-    "toolframe-core": "0.8.6",
-    "toolframe-web": "0.1.1",
-    "toolframe-streamlit-dashboard": "0.5.2",
-    "toolframe-dashboard-auth": "0.2.2",
-    "toolframe-sql-sqlite": "0.4.1",
-    "toolframe-sql-postgres": "0.2.1",
-    "toolframe-fastmcp": "0.3.1",
-    "toolframe-llms-txt": "0.3.0",
-    "toolframe-demo-entry-register": "0.4.2",
-    "toolframe-auth": "0.3.1",
-    "toolframe-mcp-auth": "0.3.1",
-    "toolframe-oidc-auth": "0.3.3",
-}
+CORE = Path(__file__).resolve().parents[1]
+ROOT = CORE.parent
+BUILD = CORE / "build/package-fixtures"
+sys.path.append(str(CORE / "scripts/ci"))
+from selection import (
+    checked_record,
+    download,
+    extract_sdist,
+    file_hash,
+    resolve_directory,
+    resolve_environment,
+    verify_directory,
+)
 
 
 def isolated():
@@ -42,55 +33,36 @@ def isolated():
     )
 
 
+@cache
+def published_selection(output):
+    # Each run shares one PyPI selection across all of its fixtures. tfdev sets
+    # a fresh output directory for each verification and may supply overrides.
+    directory = output / "core-test-pypi"
+    if not (directory / "selection.json").exists():
+        resolve_directory(directory)
+    else:
+        verify_directory(directory)
+    return directory
+
+
 def wheel(name):
-    output = os.environ.get("TFDEV_OUTPUT")
-    override = os.environ.get("TOOLFRAME_TEST_WHEELHOUSE")
-    choices = list((Path(output) / "wheels" / name).glob("*.whl")) if output else []
-    if not choices and override:
-        choices = list(
-            Path(override).glob(
-                name.replace("-", "_") + "-" + VERSIONS[name] + "-*.whl"
-            )
-        )
-    if choices:
-        assert len(choices) == 1, f"Ambiguous selected wheel for {name}"
-        return choices[0]
-    assert name not in {
-        "toolframe-sdk",
-        "toolframe-core",
-        "toolframe-dashboard-auth",
-        "toolframe-streamlit-dashboard",
-        "toolframe-web",
-    }, f"Supply the changed {name} wheel explicitly"
-    directory = BUILD / "downloads"
-    directory.mkdir(parents=True, exist_ok=True)
-    candidates = list(
-        directory.glob(name.replace("-", "_") + "-" + VERSIONS[name] + "-*.whl")
-    )
-    receipt = directory / (name + ".json")
-    if candidates and receipt.exists():
-        value = json.loads(receipt.read_text())
-        assert hashlib.sha256(candidates[0].read_bytes()).hexdigest() == value["sha256"]
-        return candidates[0]
-    with urllib.request.urlopen(
-        f"https://pypi.org/pypi/{name}/{VERSIONS[name]}/json", timeout=30
-    ) as response:
-        release = json.load(response)
-    artifact = next(
-        item
-        for item in release["urls"]
-        if item["filename"].endswith("-py3-none-any.whl")
-    )
-    target = directory / artifact["filename"]
-    with urllib.request.urlopen(artifact["url"], timeout=30) as response:
-        data = response.read(32 * 1024 * 1024 + 1)
-    assert len(data) <= 32 * 1024 * 1024
-    assert hashlib.sha256(data).hexdigest() == artifact["digests"]["sha256"]
-    target.write_bytes(data)
-    receipt.write_text(
-        json.dumps({"source": artifact["url"], "sha256": artifact["digests"]["sha256"]})
-    )
-    return target
+    feature = os.environ.get("TFDEV_OUTPUT")
+    if feature:
+        directory = Path(feature) / "wheels" / name
+        candidates = json.loads(os.environ.get("TFDEV_REPOSITORIES", "{}"))
+        if directory.is_dir() or name in candidates:
+            selected = list(directory.glob(name.replace("-", "_") + "-*.whl"))
+            assert len(selected) == 1, f"Expected one feature wheel for {name}"
+            return selected[0]
+    if supplied := os.environ.get("TOOLFRAME_TEST_WHEELHOUSE"):
+        directory = Path(supplied)
+    else:
+        assert feature, "Supply a fixture wheelhouse or a tfdev verification output"
+        assert name != "toolframe-core", "Supply the candidate Core wheel"
+        directory = published_selection(Path(feature)) / "wheels"
+    selected = list(directory.glob(name.replace("-", "_") + "-*.whl"))
+    assert len(selected) == 1, f"Expected one selected wheel for {name} in {directory}"
+    return selected[0]
 
 
 def wheelhouse():
@@ -108,70 +80,50 @@ def source_tree(name):
     if name in selected:
         return Path(selected[name])
     if name == "toolframe-core":
-        return Path(__file__).resolve().parents[1]
+        return CORE
+    feature = os.environ.get("TFDEV_OUTPUT")
+    sources = os.environ.get("TOOLFRAME_CI_SOURCES")
+    # A feature wheel overrides the CI wheel whose sdist was unpacked here.
+    if sources and not (feature and (Path(feature) / "wheels" / name).is_dir()):
+        directory = Path(sources) / name
+        assert (directory / "pyproject.toml").is_file(), (
+            f"Missing selected sdist for {name}"
+        )
+        return directory
     artifact = wheel(name)
-    identity = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    target = BUILD / "sources" / name / identity
-    if (target / "pyproject.toml").exists():
-        return target
-    target.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(artifact) as archive:
-        metadata_path = next(
-            path for path in archive.namelist() if path.endswith(".dist-info/METADATA")
-        )
-        metadata = email.message_from_bytes(archive.read(metadata_path))
-        entrypoints = configparser.ConfigParser()
-        entries = metadata_path.rsplit("/", 1)[0] + "/entry_points.txt"
-        if entries in archive.namelist():
-            entrypoints.read_string(archive.read(entries).decode())
-        for item in archive.namelist():
-            parts = Path(item).parts
-            if (
-                not parts
-                or any(part in {"..", "/"} for part in parts)
-                or ".dist-info" in parts[0]
-                or item.endswith("/")
-            ):
-                continue
-            path = target / "src" / item
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(archive.read(item))
-    requirements = metadata.get_all("Requires-Dist", [])
-    extras = metadata.get_all("Provides-Extra", [])
-    project = {
-        "name": metadata["Name"],
-        "version": metadata["Version"],
-        "requires-python": metadata.get("Requires-Python", ">=3.14"),
-        "dependencies": [item for item in requirements if "extra ==" not in item],
-        "optional-dependencies": {
-            extra: [
-                item
-                for item in requirements
-                if f"extra == '{extra}'" in item or f'extra == "{extra}"' in item
-            ]
-            for extra in extras
-        },
-        "entry-points": {
-            section: dict(entrypoints[section]) for section in entrypoints.sections()
-        },
-    }
-    packages = [
-        "src/" + path.name for path in (target / "src").iterdir() if path.is_dir()
-    ]
-    (target / "pyproject.toml").write_text(
-        tomlkit.dumps(
-            {
-                "build-system": {
-                    "requires": ["hatchling>=1.27,<2"],
-                    "build-backend": "hatchling.build",
-                },
-                "project": project,
-                "tool": {
-                    "hatch": {"build": {"targets": {"wheel": {"packages": packages}}}}
-                },
-            }
-        )
-    )
+    output = Path(os.environ.get("TFDEV_OUTPUT", BUILD))
+    return published_source(name, artifact, file_hash(artifact), output)
+
+
+@cache
+def published_source(name, artifact, checksum, output):
+    # An explicitly supplied wheel can belong to an older published release.
+    # A feature wheel with different bytes needs its matching feature checkout.
+    selection = artifact.parent.parent / "selection.json"
+    if selection.is_file():
+        release = json.loads(selection.read_text())["packages"][name]
+    else:
+        version = parse_wheel_filename(artifact.name)[1]
+        release = resolve_environment([f"{name}=={version}"], {name})[name]
+    selected_wheel = checked_record(name, release, "wheel")
+    if (
+        selected_wheel["filename"] != artifact.name
+        or selected_wheel["sha256"] != checksum
+    ):
+        raise ValueError(f"Supply the matching source tree for {artifact.name}")
+    sdist = checked_record(name, release, "sdist")
+    target = output / "core-test-sources" / name / sdist["sha256"]
+    if not (target / "pyproject.toml").is_file():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            if selection.is_file():
+                archive = selection.parent / "sdists" / sdist["filename"]
+            else:
+                archive = Path(tmp) / sdist["filename"]
+                archive.write_bytes(download(sdist["url"]))
+            if file_hash(archive) != sdist["sha256"]:
+                raise ValueError(f"Unexpected sdist hash for {name}")
+            extract_sdist(archive, name, release["version"], target)
     return target
 
 
@@ -179,11 +131,7 @@ def authoring_source(name):
     """Authoring discovery only accepts wheels, including in source-based CI."""
     if isolated():
         return source(name)
-    import subprocess
-
-    checkout = (
-        Path(__file__).resolve().parents[1] if name == "toolframe-core" else ROOT / name
-    )
+    checkout = CORE if name == "toolframe-core" else ROOT / name
     destination = BUILD / "authoring" / name
     destination.mkdir(parents=True, exist_ok=True)
     subprocess.run(

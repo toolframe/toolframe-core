@@ -28,6 +28,9 @@ FROM scratch AS container-uv
 COPY --from=uv-builder /out/uv /uv
 COPY --from=uv-builder /src/uv/LICENSE-APACHE /src/uv/LICENSE-MIT /licenses/
 
+# CI can supply a verified first-party package index for this build step.
+FROM scratch AS ci-dependency-index
+
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
 ARG TOOLFRAME_VERSION=0.8.6
@@ -67,7 +70,11 @@ USER 65532:65532
 WORKDIR /data
 # --help prepares Core without creating an application, keys or management tokens.
 # Keep the same absolute Python and venv paths in both final images.
-RUN test "$(toolframe --version)" = "toolframe ${TOOLFRAME_VERSION}" \
+RUN --mount=type=bind,from=ci-dependency-index,target=/opt/toolframe-ci-index \
+    if [ -d /opt/toolframe-ci-index/toolframe-sdk ]; then \
+      export UV_INDEX=file:///opt/toolframe-ci-index UV_INDEX_STRATEGY=first-index; \
+    fi \
+    && test "$(toolframe --version)" = "toolframe ${TOOLFRAME_VERSION}" \
     && UV_CACHE_DIR=/tmp/uv-build-cache toolframe --help > /dev/null \
     && ln -s "$(uv python find --managed-python 3.14.7)" /opt/toolframe/python3 \
     && UV_CACHE_DIR=/tmp/uv-build-cache uv cache clean \

@@ -26,8 +26,10 @@ The Ruff version and checked paths are pinned in
 [the hook configuration](.pre-commit-config.yaml); the Python rules remain in
 [pyproject.toml](pyproject.toml). CI uses these same hooks on all tracked files
 within their configured paths, including linting the basic template's
-project metadata. Package, integration, and release validation starts
-after the quality checks pass; see [CI checks](docs/ci.md).
+project metadata. Package, integration and release validation starts after
+the quality checks pass. To reproduce multiple CI jobs with the same published
+dependencies and candidate Core wheel, follow the commands in
+[published dependency selection](docs/ci.md#published-dependency-selection).
 
 ## Branches and commits
 

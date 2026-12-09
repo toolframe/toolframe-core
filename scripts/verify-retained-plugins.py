@@ -2,17 +2,96 @@
 
 import argparse
 import hashlib
+import html
 import json
 import os
 import shutil
 import socket
 import subprocess
 import time
+import tomllib
 from pathlib import Path
 
 import httpx
 import tomlkit
+from ci.selection import checked_record, file_hash, record
 from verification_workspace import create_workspace, managed_verification
+
+
+def locked_sdk(packages):
+    (sdk,) = [package for package in packages if package["name"] == "toolframe-sdk"]
+    (wheel,) = sdk["wheels"]
+    source = checked_record(
+        "toolframe-sdk", {"version": sdk["version"], "wheel": record(wheel)}, "wheel"
+    )
+    return sdk["version"], source
+
+
+def sdk_index(directory, wheels):
+    """Expose exact historical and candidate SDK files for this upgrade only."""
+    project = directory / "toolframe-sdk"
+    project.mkdir(parents=True)
+    links = []
+    for wheel in wheels:
+        url = html.escape(f"{wheel['url']}#sha256={wheel['sha256']}", quote=True)
+        links.append(f'<a href="{url}">{html.escape(wheel["filename"])}</a>')
+    (project / "index.html").write_text("<!doctype html>\n" + "\n".join(links) + "\n")
+    return directory.as_uri()
+
+
+def entry_register_environment(home, candidate, active_id, expected=None):
+    environment = candidate["environment"]
+    identifier = environment["id"]
+    if identifier != active_id:
+        raise ValueError("Live Entry Register worker uses a different environment")
+    directory = home / ".toolframe/environments" / identifier
+    python = home / environment["python"]
+    if (
+        python != directory / "bin/python"
+        or (directory / ".ready").read_text() != identifier
+    ):
+        raise ValueError(
+            "Entry Register environment does not identify its installed Python"
+        )
+    lock = (directory / "pylock.toml").read_bytes()
+    if lock != environment["lock"].replace("${TOOLFRAME_HOME}", str(home)).encode():
+        raise ValueError("Entry Register installed pylock differs from its saved lock")
+    packages = tomllib.loads(lock.decode())["packages"]
+    if any(package["name"] == "toolframe-core" for package in packages):
+        raise ValueError(
+            "The retained Entry Register backend must be independent of Core"
+        )
+    version, wheel = locked_sdk(packages)
+    installed = subprocess.check_output(
+        [
+            python,
+            "-I",
+            "-c",
+            "from importlib.metadata import version; print(version('toolframe-sdk'))",
+        ],
+        text=True,
+    ).strip()
+    if installed != version or environment["runtime_profile"]["sdk_version"] != version:
+        raise ValueError(
+            "Entry Register installed SDK or runtime profile differs from its lock"
+        )
+    observed = {
+        "id": identifier,
+        "pylock_sha256": hashlib.sha256(lock).hexdigest(),
+        "sdk_version": version,
+        "sdk_wheel_sha256": wheel["sha256"],
+    }
+    if expected is not None and observed != expected:
+        raise ValueError(
+            f"Entry Register backend environment changed: {expected} -> {observed}"
+        )
+    return observed
+
+
+def entry_register_candidate(home):
+    return json.loads((home / "toolframe.lock").read_text())["plugins"][
+        "entry-register"
+    ]["current_candidate"]
 
 
 @managed_verification
@@ -38,6 +117,9 @@ def main():
         args.runtime_root.resolve() if args.runtime_root else directory / "runtime"
     )
     previous_env = {**env, "TOOLFRAME_RUNTIME_ROOT": str(runtime_root / "previous")}
+    # The previous Core creates a real old application and resolves its historical SDK.
+    # The candidate's index contains only the newly selected first-party wheels.
+    previous_env.pop("UV_INDEX", None)
     candidate_env = {**env, "TOOLFRAME_RUNTIME_ROOT": str(runtime_root / "candidate")}
     if args.wheelhouse:
         candidate_env["TOOLFRAME_WHEELHOUSE"] = str(args.wheelhouse.resolve())
@@ -61,6 +143,42 @@ def main():
         check=True,
         timeout=180,
     )
+    # The original release did not constrain every worker to the host's SDK.
+    # Its installed public host lock identifies the exact SDK available at release.
+    (host_lock,) = (runtime_root / "previous/core").glob("*/pylock.toml")
+    host_packages = tomllib.loads(host_lock.read_text())["packages"]
+    if not any(
+        p["name"] == "toolframe-core" and p["version"] == "0.8.0" for p in host_packages
+    ):
+        raise ValueError("Expected the published Toolframe 0.8.0 baseline")
+    baseline_version, baseline_wheel = locked_sdk(host_packages)
+    previous_env.update(
+        UV_INDEX=sdk_index(directory / "previous-index", [baseline_wheel]),
+        UV_INDEX_STRATEGY="first-index",
+    )
+    if args.wheelhouse:
+        (candidate_sdk,) = args.wheelhouse.resolve().glob("toolframe_sdk-*.whl")
+        wheels = [baseline_wheel]
+        checksum = file_hash(candidate_sdk)
+        if candidate_sdk.name != baseline_wheel["filename"]:
+            wheels.append(
+                {
+                    "filename": candidate_sdk.name,
+                    "url": candidate_sdk.as_uri(),
+                    "sha256": checksum,
+                }
+            )
+        elif checksum != baseline_wheel["sha256"]:
+            raise ValueError(
+                "Candidate SDK conflicts with the original published wheel"
+            )
+        upgrade_index = sdk_index(directory / "upgrade-index", wheels)
+        candidate_env.update(
+            UV_INDEX=" ".join(
+                filter(None, [upgrade_index, candidate_env.get("UV_INDEX")])
+            ),
+            UV_INDEX_STRATEGY="first-index",
+        )
     report = {
         "previous_binary": str(args.previous_binary.resolve()),
         "previous_binary_sha256": hashlib.sha256(old.read_bytes()).hexdigest(),
@@ -172,9 +290,18 @@ def main():
     process, log, status = start(old, "previous", 7)
     try:
         original = row(status)
-        original_package = json.loads((home / "toolframe.lock").read_text())["plugins"][
-            "entry-register"
-        ]["current_candidate"]
+        original_package = entry_register_candidate(home)
+        original_environment = entry_register_environment(
+            home, original_package, original["active_status"]["environment"]
+        )
+        if (
+            original_environment["sdk_version"],
+            original_environment["sdk_wheel_sha256"],
+        ) != (baseline_version, baseline_wheel["sha256"]):
+            raise ValueError(
+                "The old worker did not install the SDK from its host's release"
+            )
+        report["original_environment"] = original_environment
         response = client.post(
             "/_toolframe/v1/services/entry-register/entry-register.entries/create_entry",
             json={"label": "Retained upgrade row", "value": 42},
@@ -193,17 +320,26 @@ def main():
     try:
         assert (home / "toolframe.toml").read_bytes() == before
         assert not row(status)["desired"]["enabled"]
+
+        def check_environment():
+            active_id = row(get("status"))["active_status"]["environment"]
+            return entry_register_environment(
+                home,
+                entry_register_candidate(home),
+                active_id,
+                expected=original_environment,
+            )
+
         reviewed("enable")
+        check_environment()
         reviewed("reload")
+        check_environment()
         operation("validate", id="entry-register")
         reviewed("apply")
+        check_environment()
         current = row(get("status"))
         assert current["healthy"]
-        current_package = json.loads((home / "toolframe.lock").read_text())["plugins"][
-            "entry-register"
-        ]["current_candidate"]
-        # A new SDK wheel may require a new environment/candidate identity.
-        # The independently versioned plugin artifact itself must stay unchanged.
+        current_package = entry_register_candidate(home)
         for key in ("artifact", "artifact_hash", "version", "source"):
             assert current_package[key] == original_package[key], key
         assert (
@@ -231,6 +367,10 @@ def main():
         assert row(get("status"))["healthy"]
         record(
             "Direct lifecycle operations also restore the disabled plugin without a package update"
+        )
+        report["retained_environment"] = check_environment()
+        record(
+            "Entry Register retains the original backend environment, pylock and installed SDK"
         )
         report["retained_version"] = current["active_status"]["version"]
         report["retained_plugin_sha256"] = current_package["artifact_hash"]

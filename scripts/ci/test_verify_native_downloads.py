@@ -34,7 +34,7 @@ class PublicNativeDownloadsTests(unittest.TestCase):
         self.downloads = self.root / "downloads"
         self.downloads.mkdir()
         self.candidate = {
-            "schema": 1,
+            "schema": 2,
             "identity": {"version": "1.2.3"},
             "producer": {
                 "repository": REPOSITORY,
@@ -66,6 +66,10 @@ class PublicNativeDownloadsTests(unittest.TestCase):
                 if target == TARGET
                 else ""
             )
+        self.selection = self.bundle / "dependency-selection/selection.json"
+        self.selection.parent.mkdir()
+        self.selection.write_text("{}")
+        self.candidate["selection_sha256"] = verify.digest(self.selection)
         self.seal()
 
     def make_archive(self, mode="regular"):
@@ -108,6 +112,9 @@ class PublicNativeDownloadsTests(unittest.TestCase):
 
     def public_files(self):
         manifest, records = self.contract()
+        (self.downloads / "dependency-selection.json").write_bytes(
+            self.selection.read_bytes()
+        )
         for source in self.group.iterdir():
             (self.downloads / source.name).write_bytes(source.read_bytes())
         (self.downloads / "SHA256SUMS").write_bytes(

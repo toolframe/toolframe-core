@@ -12,17 +12,18 @@ Core 0.8.6 requires SDK 0.4.2 and Cordis 0.2.2. The Entry Register recipe
 selects a compatible stable release in the range `>=0.4.2,<0.5` and freezes
 plugin versions before first serve. See [application recipes](application-templates.md).
 
-The release validation combination uses SQLite 0.4.1, auth 0.3.1,
+The original Core 0.8.6 release inputs include SQLite 0.4.1, auth 0.3.1,
 dashboard-auth 0.2.2, Dashboard 0.5.2, Web 0.1.1, `toolframe-fastmcp` 0.3.1,
 llms-txt 0.3.0 and Entry Register 0.4.2. Optional
 versions are PostgreSQL 0.2.1, MCP Auth 0.3.1, OIDC Auth 0.3.3, Jobs 0.2.1 and
 Backup 0.2.2. Backup uses the public Core operator API and supports gateway mounts.
 
-Each repository owns its tag, validation and `publish.yml`. Publish dependencies
-before Core, update the CI source pins to the verified release commits, and pin
-the public Web sdist by hash. The Web repository may remain private; its PyPI
-wheel and sdist are public. See [CI](ci.md) for source acquisition and local
-prepublication artifacts.
+When preparing the next Core release, publish dependency wheels and sdists to
+PyPI first. Each repository owns its tag, validation and `publish.yml`. Ordinary
+CI selects current stable versions against Core's declared host requirements and
+the application and test plugin ranges. The candidate's dependency manifest records
+the versions and hashes actually tested for that release.
+See [published dependency selection](ci.md#published-dependency-selection).
 
 Publish `toolframe-core==0.8.6` and `toolframe==0.8.6` together through Core's
 workflow after the dependency combination is available. Core and launcher versions
@@ -51,12 +52,6 @@ the PyPI jobs use no API-token secret. The native asset job also receives
 `attestations: write` to publish GitHub build provenance.
 Environment reviewers and release-tag protections can restrict who releases.
 
-Source validation fetches sibling repositories. Public repositories need no
-additional credentials. While they are private, the optional read-only
-`TOOLFRAME_READ_TOKEN` secret must cover those repositories. Fork PRs do not
-receive repository secrets. Local validation remains available without remote
-credentials; see [CI](ci.md).
-
 ## Validate and publish
 
 `ci.yml` validates Core's wheel/sdist, real PostgreSQL integration and native
@@ -65,23 +60,26 @@ for `publish.yml` to publish to PyPI.
 The tag must match both Python and Cargo versions. Branches and mismatched tags
 fail before validation.
 
-Each platform also installs the published Toolframe 0.8.0 baseline, creates
-business data and disables its Entry Register plugin, then starts the candidate
+Each platform also installs the published Toolframe 0.8.0 baseline. That launcher
+creates its own application, plugin lock and business data using its historical
+dependencies. The test disables its Entry Register plugin, then starts the candidate
 launcher on that application. Enabling, reloading, validating and applying must
 preserve the original plugin wheel, version, source selection and data. The
 release bundle requires the successful `retained.json` evidence for the exact
 candidate executable; skipping this check cannot produce a publishable bundle.
 
 The workflow promotes the successful main CI bundle for the exact tag commit,
-verifying its source tree, versions, provenance and all file hashes. When no
-eligible bundle is available it runs complete validation at the tag; the manual
-`rebuild` input also forces fresh validation. The resulting `validated-release`
-bundle belongs to this publication run. Each upload job verifies it again and
+verifying its source tree, versions, provenance and all file hashes. The release
+keeps that candidate's selected dependency files. Set `rebuild` to repeat all
+checks with the same selection. If no eligible main bundle is available, the tag
+run resolves and freezes a new selection, builds the Core candidate once and
+validates it on every target. The resulting `validated-release` bundle belongs
+to this publication run. Each upload job verifies it again and
 stages exactly one Core wheel and sdist, or all four native wheels. See the
 [artifact contract](artifacts.md) for the PR → main → release promotion rules.
-Both production uploads must succeed before publishing
-GitHub Release assets: four
-executable archives, manifests, checksums and the Intel macOS cryptography wheel.
+After both PyPI uploads succeed, the workflow publishes four executable
+archives, their manifests and checksums, the Intel macOS cryptography wheel,
+and `dependency-selection.json` to the GitHub Release.
 The companion reuses the verified bytes from the fixed Toolframe Release asset
 in the [Intel companion manifest](intel-companion.md). Publication does not
 compile cryptography or OpenSSL. It copies the same wheel into the new Core
@@ -93,21 +91,24 @@ reject it. Native dependency updates use the explicit build procedure in the
 companion guide before ordinary CI or publication.
 
 Before creating the GitHub Release, the workflow generates signed SLSA build
-provenance for the exact archives, manifests, companion wheel and checksum files
-with `actions/attest`. Attestation records publication by `publish.yml` at the
-release tag commit; the validated bundle retains the original build provenance
-when CI artifacts were promoted. Attestation does not rebuild or modify assets.
+provenance for the exact archives, native and dependency manifests, companion
+wheel, checksum files and PyPI Core wheel with `actions/attest`. The attestation
+identifies `publish.yml` and the release tag commit. The validated bundle
+retains the original build provenance when CI artifacts were promoted.
 
 After upload, four native runner jobs download their platform's public assets
 from that exact Release. Each job compares every downloaded SHA-256 with this
-publication run's sealed bundle, including the public aggregate checksum file.
+publication run's sealed bundle, including the public aggregate checksum file
+and dependency selection manifest.
 GitHub CLI must verify each asset's attestation for the selected repository,
 `publish.yml`, tag ref and source commit, with GitHub-hosted runner provenance.
 The manifest must match the version and platform. The verifier rejects unsafe
 archive members and checks the executable's SHA-256 before staging it.
 
 Each runner then executes the downloaded binary through the release and skill
-acceptance probes using published dependencies and disposable application homes.
+acceptance probes in disposable application homes. The public PyPI wheel for
+Core must match the tested candidate. The remaining first-party wheels come
+from the exact public URLs and hashes in the attested dependency selection.
 The Intel macOS probe starts with an empty companion cache. The
 `public-native-<target>` workflow artifacts retain attestation verification,
 runner details, hashes and acceptance reports. A failed public verification
@@ -128,8 +129,9 @@ Python packages.
 PyPI files are immutable. If upload partially succeeds, inspect the accepted
 files before recovery; do not rebuild and blindly retry the same version.
 If only GitHub Release creation fails, recover it from the `launcher-release-*`
-directories inside that run's `validated-release` bundle and verify their checksums
-before publishing. Preserve the exact attested bytes, including manifests and
+directories and `dependency-selection/selection.json` inside that run's
+`validated-release` bundle. Verify their checksums and publish the latter as
+`dependency-selection.json`. Preserve the exact attested manifests and
 per-platform checksum files, and reconstruct `SHA256SUMS` by concatenating the
 per-platform files in filename order. Do not rerun package publication solely to
 repair release assets. Complete the public download verification and native

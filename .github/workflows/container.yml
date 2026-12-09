@@ -33,6 +33,74 @@ permissions:
   contents: read
 
 jobs:
+  standalone-selection:
+    name: Select public dependencies for a standalone image build
+    if: ${{ !inputs.release_artifacts }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.7'
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: '0.12.8'
+          enable-cache: false
+      - name: Restore the attested release selection
+        if: inputs.publish || github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          tag="v$version"
+          release_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$GITHUB_REF" = "refs/tags/$tag"
+            test "$GITHUB_SHA" = "$release_sha"
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASE_SHA=$release_sha" >> "$GITHUB_ENV"
+          mkdir -p build/release-selection
+          gh release download "v$version" --pattern dependency-selection.json --dir build/release-selection || {
+            echo "::error::Release v$version has no available dependency selection. Rebuild it using its original release workflow."
+            exit 1
+          }
+          manifest=build/release-selection/dependency-selection.json
+          gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish.yml" \
+            --source-ref "refs/tags/$tag" --source-digest "$release_sha" \
+            --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners
+          python scripts/ci/selection.py restore "$manifest" build/dependency-selection
+      - name: Resolve compatible published dependencies
+        if: ${{ !inputs.publish && github.ref_type != 'tag' }}
+        run: python scripts/ci/selection.py resolve build/dependency-selection
+      - name: Freeze the public wheel URLs and published Core for every image
+        run: |
+          python scripts/ci/selection_index.py build/dependency-selection build/container-index \
+            --public --download-core build/published-core
+          cp build/dependency-selection/selection.json build/container-index/selection.json
+      - name: Require the Core wheel attested by this release
+        if: inputs.publish || github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify build/published-core/*.whl --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish.yml" \
+            --source-ref "refs/tags/$RELEASE_TAG" --source-digest "$RELEASE_SHA" \
+            --predicate-type https://slsa.dev/provenance/v1 --deny-self-hosted-runners
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-dependency-index
+          path: build/container-index/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
   uv:
     name: Prepare container uv (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -123,7 +191,11 @@ jobs:
 
   build:
     name: ${{ matrix.variant }} (${{ matrix.arch }})
-    needs: uv
+    needs: [uv, standalone-selection]
+    if: >-
+      ${{ !cancelled() && needs.uv.result == 'success' &&
+          ((inputs.release_artifacts && needs.standalone-selection.result == 'skipped') ||
+           (!inputs.release_artifacts && needs.standalone-selection.result == 'success')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -177,13 +249,18 @@ jobs:
       - name: Verify the bundle and stage this platform's release
         if: inputs.release_artifacts
         env:
-          TOOLFRAME_REPOSITORY_OWNER: ${{ vars.TOOLFRAME_REPOSITORY_OWNER || github.repository_owner }}
           TOOLFRAME_TARGET: ${{ matrix.target }}
         run: |
           python scripts/ci/artifacts.py export --bundle build/candidate \
             --kind release --target "$TOOLFRAME_TARGET" --output build/container-release
           python scripts/ci/artifacts.py export --bundle build/candidate \
             --kind core --output build/container-python
+      - name: Download the shared public wheel index
+        if: ${{ !inputs.release_artifacts }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: container-dependency-index
+          path: build/container-index/
       - name: Stage the verified executable
         env:
           USE_ARTIFACTS: ${{ inputs.release_artifacts }}
@@ -193,6 +270,8 @@ jobs:
           options=()
           if [ "$USE_ARTIFACTS" = true ]; then
             options+=(--release-dir build/container-release --wheel-dir build/container-python)
+            python scripts/ci/selection_index.py build/candidate/dependency-selection build/container-index \
+              --public --image-core-wheel "build/container-python/toolframe_core-$VERSION-py3-none-any.whl"
           fi
           python scripts/prepare-container.py --architecture "$ARCH" --version "$VERSION" \
             --repository "$GITHUB_REPOSITORY" "${options[@]}"
@@ -205,6 +284,7 @@ jobs:
           docker buildx build --platform "linux/$ARCH" --target "$VARIANT" \
             --pull --no-cache-filter runtime \
             --build-context container-uv=./build/container-uv \
+            --build-context ci-dependency-index=./build/container-index \
             --build-arg "TOOLFRAME_VERSION=$VERSION" \
             --build-arg "TOOLFRAME_REVISION=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
@@ -220,7 +300,7 @@ jobs:
           if [ "$FULL" = true ]; then scope=full; fi
           python scripts/verify-container.py --image toolframe-check:local \
             --variant "$VARIANT" --platform "linux/$ARCH" --scope "$scope" \
-            --expected-version "$VERSION" --expected-revision "$GITHUB_SHA" \
+            --expected-version "$VERSION" --expected-revision "$GITHUB_SHA" --dependency-index build/container-index \
             --output build/container-verification.json
       - name: Save verification evidence
         if: always()

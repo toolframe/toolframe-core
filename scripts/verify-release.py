@@ -15,6 +15,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from ci import installed_locks
 from verification_workspace import create_workspace, managed_verification
 
 
@@ -35,6 +36,11 @@ def main():
         "--wheelhouse",
         type=Path,
         help="Optional external wheels; omit to verify the published PyPI installation",
+    )
+    parser.add_argument(
+        "--index",
+        type=Path,
+        help="Verify the installed host and workers against this CI wheel selection",
     )
     parser.add_argument("--architecture", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -58,12 +64,20 @@ def main():
         "VIRTUAL_ENV",
     ):
         environment.pop(name, None)
+    if args.index:
+        environment.update(
+            UV_INDEX=args.index.resolve().as_uri(), UV_INDEX_STRATEGY="first-index"
+        )
     if args.uv_path:
         environment["TOOLFRAME_UV"] = str(args.uv_path.resolve())
     if wheels is None:
         # A previous cache must not hide a missing public dependency.
         environment["UV_CACHE_DIR"] = str(root / "uv-cache")
         environment["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
+    offline_environment = environment.copy()
+    if args.index:
+        offline_environment.pop("UV_INDEX", None)
+        offline_environment.pop("UV_INDEX_STRATEGY", None)
     wheel_args = ["--wheelhouse", str(wheels)] if wheels else []
     reports = {
         "architecture": args.architecture,
@@ -146,6 +160,7 @@ def main():
             assert composition.get("packages", {}).get("find_links", []) == []
         for offline in (False, True):
             arguments = [str(binary), *wheel_args]
+            server_env = offline_environment if offline else environment
             if offline:
                 arguments += ["--offline"]
             # Launcher-only options leave the default serve command intact.
@@ -154,7 +169,7 @@ def main():
             with (root / f"{template}-{offline}.log").open("w") as log:
                 server = subprocess.Popen(
                     arguments,
-                    env=environment,
+                    env=server_env,
                     cwd=home,
                     stdin=subprocess.DEVNULL,
                     stdout=log,
@@ -253,8 +268,22 @@ def main():
                         "status",
                         "--json",
                         "--check",
+                        env=server_env,
                     )
                     if template != "empty":
+                        if args.index:
+                            evidence = installed_locks.verify(
+                                args.index,
+                                installed_locks.collect(root / "runtime", home),
+                                status["plugins"],
+                            )
+                            if offline and any(
+                                reports[key] != value for key, value in evidence.items()
+                            ):
+                                raise ValueError(
+                                    "Offline recreation changed the selected host or worker wheels"
+                                )
+                            reports.update(evidence)
                         service = "/_toolframe/v1/services/entry-register/entry-register.entries/"
                         if not offline:
                             created = request(
@@ -337,7 +366,7 @@ def main():
                         and "Stopped." in Path(log.name).read_text().splitlines()
                     ), f"Server shutdown failed: {server.returncode}"
     cold = {
-        **environment,
+        **offline_environment,
         "TOOLFRAME_RUNTIME_ROOT": str(root / "missing-runtime"),
         "UV_CACHE_DIR": str(root / "missing-cache"),
         "UV_PYTHON_INSTALL_DIR": str(root / "missing-python"),

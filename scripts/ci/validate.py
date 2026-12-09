@@ -1,24 +1,21 @@
 """Run CI in a new workspace; never build or sync the source sibling checkouts."""
 
 import argparse
-import base64
 import hashlib
 import json
 import os
 import platform
-import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tarfile
 import tomllib
-import urllib.request
 import zipfile
 from pathlib import Path
-from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ci.selection import file_hash, prepare_sources, resolve_directory, verify_directory
 from verification_workspace import create_workspace, managed_verification
 
 CORE = Path(__file__).resolve().parents[2]
@@ -53,101 +50,84 @@ def snapshot_core(destination):
             shutil.copy2(source, target)
 
 
-def prepare_sdist(root, repository, pin):
-    if set(pin) != {"version", "sha256"} or not re.fullmatch(
-        r"[0-9a-f]{64}", pin["sha256"]
-    ):
-        raise ValueError(f"Invalid distribution pin: {repository}")
-    version = pin["version"]
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", version):
-        raise ValueError(f"Invalid distribution version: {repository}")
-    name = f"{repository.replace('-', '_')}-{version}"
-    filename = name + ".tar.gz"
-    supplied = os.environ.get("TOOLFRAME_CI_SDIST_DIR")
-    if supplied:
-        data = (Path(supplied) / filename).read_bytes()
-    else:
-        with urllib.request.urlopen(
-            f"https://pypi.org/pypi/{repository}/{version}/json", timeout=30
-        ) as response:
-            release = json.load(response)
-        artifact = next(
-            item
-            for item in release["urls"]
-            if item["filename"] == filename and item["packagetype"] == "sdist"
+def core_distributions(core, directory, env, supplied=None):
+    version = tomllib.loads((core / "pyproject.toml").read_text())["project"]["version"]
+    source = supplied or directory
+    if supplied is None:
+        run("uv", "build", "--no-sources", "--out-dir", source, cwd=core, env=env)
+    wheel = f"toolframe_core-{version}-py3-none-any.whl"
+    sdist = f"toolframe_core-{version}.tar.gz"
+    if {p.name for p in source.iterdir() if p.name != ".gitignore"} != {wheel, sdist}:
+        raise ValueError(
+            f"Expected the wheel and source distribution for Core {version}"
         )
-        url = urlparse(artifact["url"])
-        if url.scheme != "https" or url.hostname != "files.pythonhosted.org":
-            raise ValueError(f"Unexpected distribution host: {repository}")
-        if artifact["digests"]["sha256"] != pin["sha256"]:
-            raise ValueError(f"Distribution metadata hash mismatch: {repository}")
-        with urllib.request.urlopen(artifact["url"], timeout=30) as response:
-            data = response.read(32 * 1024 * 1024 + 1)
-    if (
-        len(data) > 32 * 1024 * 1024
-        or hashlib.sha256(data).hexdigest() != pin["sha256"]
-    ):
-        raise ValueError(f"Distribution hash mismatch: {repository}")
-    archive = root / filename
-    archive.write_bytes(data)
-    staging = root / "sdists" / repository
-    staging.mkdir(parents=True)
-    with tarfile.open(archive) as bundle:
-        if any(Path(member.name).parts[0] != name for member in bundle.getmembers()):
-            raise ValueError(f"Unexpected distribution layout: {repository}")
-        bundle.extractall(staging, filter="data")
-    source = staging / name
-    project = tomllib.loads((source / "pyproject.toml").read_text())["project"]
-    if project["name"] != repository or project["version"] != version:
-        raise ValueError(f"Distribution identity mismatch: {repository}")
-    source.rename(root / "workspace" / repository)
+    if source != directory:
+        directory.mkdir(parents=True)
+        for filename in (wheel, sdist):
+            shutil.copy2(source / filename, directory / filename)
+    verify_licenses(core, directory)
+    return directory / wheel
 
 
-def prepare_siblings(root, pins, source_root, owner, env):
-    for repository, commit in pins.items():
-        if not re.fullmatch(r"[a-z0-9-]+", repository):
-            raise ValueError(f"Invalid dependency name: {repository}")
-        if isinstance(commit, dict):
-            prepare_sdist(root, repository, commit)
-            continue
-        if not re.fullmatch(r"[a-z0-9-]+", repository) or not re.fullmatch(
-            r"[0-9a-f]{40}", commit
-        ):
-            raise ValueError(f"Invalid dependency pin: {repository} {commit}")
-        source = source_root / repository
-        if owner:
-            source = root / "sources" / repository
-            source.mkdir(parents=True)
-            run("git", "init", "--quiet", cwd=source, env=env)
-            git_env = dict(env)
-            if token := os.environ.get("TOOLFRAME_REPOSITORY_TOKEN"):
-                credentials = base64.b64encode(
-                    f"x-access-token:{token}".encode()
-                ).decode()
-                git_env.update(
-                    GIT_CONFIG_COUNT="1",
-                    GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
-                    GIT_CONFIG_VALUE_0=f"AUTHORIZATION: basic {credentials}",
-                )
-            run(
-                "git",
-                "fetch",
-                "--depth=1",
-                "--no-tags",
-                f"https://github.com/{owner}/{repository}.git",
-                commit,
-                cwd=source,
-                env=git_env,
-            )
-        actual = capture("git", "rev-parse", f"{commit}^{{commit}}", cwd=source)
-        if actual != commit:
-            raise RuntimeError(f"Dependency pin mismatch: {repository}: {actual}")
-        archive = root / f"{repository}.tar"
-        run("git", "archive", "--output", archive, commit, cwd=source, env=env)
-        destination = root / "workspace" / repository
-        destination.mkdir()
-        with tarfile.open(archive) as bundle:
-            bundle.extractall(destination, filter="data")
+def selection_wheels(selection, wheels, core_wheel):
+    wheels.mkdir(parents=True)
+    for wheel in [*sorted((selection / "wheels").glob("*.whl")), core_wheel]:
+        shutil.copy2(wheel, wheels / wheel.name)
+
+
+def verify_installed_wheels(python, wheels, root, env):
+    check = """
+import importlib.metadata as metadata, json, pathlib, sys
+for filename in sys.argv[1:]:
+    wheel = pathlib.Path(filename)
+    name, version, *_ = wheel.name.split("-")
+    dist = metadata.distribution(name)
+    origin = json.loads(dist.read_text("direct_url.json"))
+    assert dist.version == version and pathlib.Path.from_uri(origin["url"]).samefile(wheel)
+"""
+    run(python, "-I", "-c", check, *wheels, cwd=root, env=env)
+
+
+def install_validation_environment(core, root, env, *, postgres=False):
+    # Preserve the third-party development lock. The project and its published
+    # first-party inputs below are supplied as exact, verified wheel files.
+    requirements = root / "locked-requirements.txt"
+    run(
+        "uv",
+        "export",
+        "--locked",
+        "--no-emit-local",
+        "--group",
+        "dev",
+        *(("--extra", "postgres") if postgres else ()),
+        "--output-file",
+        requirements,
+        cwd=core,
+        env=env,
+    )
+    python = core / ".venv/bin/python"
+    run("uv", "venv", "--python", PYTHON, python.parents[1], cwd=core, env=env)
+    selected = root / "validation-wheels"
+    names = ["toolframe_core", "toolframe_sdk", "fastapi_cordis"]
+    if postgres:
+        names.append("toolframe_sql_postgres")
+    wheels = [next(selected.glob(name + "-*.whl")) for name in names]
+    run(
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        python,
+        "--no-sources",
+        "--requirements",
+        requirements,
+        *wheels,
+        cwd=core,
+        env=env,
+    )
+    run("uv", "pip", "check", "--python", python, cwd=core, env=env)
+    verify_installed_wheels(python, wheels, root, env)
+    return python
 
 
 def verify_licenses(core, distribution):
@@ -167,42 +147,7 @@ def verify_licenses(core, distribution):
 
 
 def python_checks(root, core, output, env, *, skip_lint=False):
-    sdk_dist = root / "workspace/toolframe-sdk/dist"
-    dependencies = root / "dependency-wheels"
-    run(
-        "uv",
-        "build",
-        "--no-sources",
-        "--wheel",
-        "--out-dir",
-        sdk_dist,
-        root / "workspace/toolframe-sdk",
-        cwd=core,
-        env=env,
-    )
-    run(
-        "uv",
-        "build",
-        "--no-sources",
-        "--wheel",
-        "--out-dir",
-        dependencies,
-        root / "workspace/fastapi-cordis",
-        cwd=core,
-        env=env,
-    )
-    run(
-        "uv",
-        "sync",
-        "--locked",
-        "--no-editable",
-        "--group",
-        "dev",
-        "--python",
-        PYTHON,
-        cwd=core,
-        env=env,
-    )
+    python = install_validation_environment(core, root, env)
     if not skip_lint:
         run(
             "uv",
@@ -234,31 +179,15 @@ def python_checks(root, core, output, env, *, skip_lint=False):
         env=env,
     )
     distribution = output / "python-dist"
-    run("uv", "build", "--no-sources", "--out-dir", distribution, cwd=core, env=env)
-    authoring_wheels = root / "authoring-wheels"
-    authoring_wheels.mkdir()
-    for wheel in distribution.glob("*.whl"):
-        shutil.copy2(wheel, authoring_wheels / wheel.name)
-    for name in ("toolframe-web", "toolframe-streamlit-dashboard"):
-        run(
-            "uv",
-            "build",
-            "--no-sources",
-            "--wheel",
-            "--out-dir",
-            authoring_wheels,
-            root / "workspace" / name,
-            cwd=core,
-            env=env,
-        )
+    shutil.copytree(
+        root / "core-dist", distribution, ignore=shutil.ignore_patterns(".gitignore")
+    )
     run(
-        "uv",
-        "run",
-        "--no-sync",
-        "python",
+        python,
+        "-I",
         "scripts/check-authoring-catalog.py",
         "--wheelhouse",
-        authoring_wheels,
+        root / "validation-wheels",
         cwd=core,
         env=env,
     )
@@ -282,18 +211,13 @@ def python_checks(root, core, output, env, *, skip_lint=False):
     installed = root / "installed-wheel"
     run("uv", "venv", "--python", PYTHON, installed, cwd=root, env=env)
     python = installed / "bin/python"
-    run(
-        "uv",
-        "pip",
-        "install",
-        "--python",
-        python,
-        *sorted(distribution.glob("*.whl")),
-        *sorted(sdk_dist.glob("*.whl")),
-        *sorted(dependencies.glob("*.whl")),
-        cwd=root,
-        env=env,
-    )
+    wheels = [
+        *distribution.glob("*.whl"),
+        next((root / "validation-wheels").glob("toolframe_sdk-*.whl")),
+        next((root / "validation-wheels").glob("fastapi_cordis-*.whl")),
+    ]
+    run("uv", "pip", "install", "--python", python, *wheels, cwd=root, env=env)
+    verify_installed_wheels(python, wheels, root, env)
     run("uv", "pip", "check", "--python", python, cwd=root, env=env)
     version = tomllib.loads((core / "pyproject.toml").read_text())["project"]["version"]
     smoke = """
@@ -322,19 +246,6 @@ def launcher_checks(root, core, output, target, env):
     run("cargo", "fmt", "--check", cwd=core, env=env)
     run("cargo", "test", "--locked", cwd=core, env=env)
     wheels = root / "validation-wheels"
-    wheels.mkdir()
-    for repository in sorted((root / "workspace").iterdir()):
-        run(
-            "uv",
-            "build",
-            "--no-sources",
-            "--wheel",
-            "--out-dir",
-            wheels,
-            repository,
-            cwd=core,
-            env=env,
-        )
     if target == "x86_64-apple-darwin":
         run("rustup", "target", "add", target, cwd=core, env=env)
         run(
@@ -375,6 +286,8 @@ def launcher_checks(root, core, output, target, env):
         output / "launcher",
         "--wheelhouse",
         wheels,
+        "--index",
+        root / "index",
         "--python",
         python,
         "--architecture",
@@ -389,43 +302,7 @@ def postgres_checks(root, core, output, env):
         raise RuntimeError(
             "PostgreSQL validation requires TOOLFRAME_CORE_TEST_ADMIN_DSN"
         )
-    run(
-        "uv",
-        "build",
-        "--no-sources",
-        "--wheel",
-        "--out-dir",
-        root / "workspace/toolframe-sdk/dist",
-        root / "workspace/toolframe-sdk",
-        cwd=core,
-        env=env,
-    )
-    run(
-        "uv",
-        "sync",
-        "--locked",
-        "--group",
-        "dev",
-        "--extra",
-        "postgres",
-        "--python",
-        PYTHON,
-        cwd=core,
-        env=env,
-    )
-    run(
-        "uv",
-        "pip",
-        "install",
-        "--python",
-        core / ".venv/bin/python",
-        "--no-sources",
-        "--find-links",
-        root / "workspace/toolframe-sdk/dist",
-        root / "workspace/toolframe-sql-postgres",
-        cwd=core,
-        env=env,
-    )
+    install_validation_environment(core, root, env, postgres=True)
     env = {
         **env,
         "TOOLFRAME_CORE_TEST_ADMIN_DSN": os.environ["TOOLFRAME_CORE_TEST_ADMIN_DSN"],
@@ -448,6 +325,41 @@ def postgres_checks(root, core, output, env):
     )
 
 
+def prepare_inputs(root, core, args, env):
+    selection = args.selection.resolve() if args.selection else root / "selection"
+    if not args.selection:
+        resolve_directory(selection)
+    packages = verify_directory(selection)["packages"]
+    snapshot_core(core)
+    prepare_sources(selection, root / "workspace")
+    wheel = core_distributions(core, root / "core-dist", env, args.core_dist)
+    wheels = root / "validation-wheels"
+    selection_wheels(selection, wheels, wheel)
+    index = root / "index"
+    run(
+        sys.executable,
+        CORE / "scripts/ci/selection_index.py",
+        selection,
+        index,
+        "--core-wheel",
+        wheel,
+        cwd=core,
+        env=env,
+    )
+    env.update(
+        TOOLFRAME_TEST_WHEELHOUSE=str(wheels),
+        TOOLFRAME_CI_SOURCES=str(root / "workspace"),
+        TOOLFRAME_CI_SELECTION=str(selection),
+        UV_INDEX=index.as_uri(),
+        UV_INDEX_STRATEGY="first-index",
+    )
+    return {
+        "dependencies": packages,
+        "selection_sha256": file_hash(selection / "selection.json"),
+        "core_sha256": file_hash(wheel),
+    }
+
+
 @managed_verification
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -462,10 +374,11 @@ def main():
     parser.add_argument(
         "--output", type=Path, required=True, help="A new evidence directory"
     )
-    sources = parser.add_mutually_exclusive_group()
-    sources.add_argument("--source-root", type=Path, default=CORE.parent)
-    sources.add_argument(
-        "--repository-owner", help="Fetch public pinned siblings from GitHub"
+    parser.add_argument(
+        "--selection", type=Path, help="Verified dependency selection directory"
+    )
+    parser.add_argument(
+        "--core-dist", type=Path, help="Core wheel and sdist built for this revision"
     )
     parser.add_argument(
         "--target",
@@ -477,10 +390,6 @@ def main():
         ),
     )
     args = parser.parse_args()
-    if args.repository_owner and not re.fullmatch(
-        r"[A-Za-z0-9-]+", args.repository_owner
-    ):
-        parser.error("repository owner must be a GitHub user or organization name")
     if sys.version_info[:3] != (3, 14, 7):
         parser.error("Run this script with Python 3.14.7")
     output = args.output.resolve()
@@ -493,7 +402,7 @@ def main():
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith(("TOOLFRAME_", "UV_"))
+        if not key.startswith(("TFDEV_", "TOOLFRAME_", "UV_"))
         and key not in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CARGO_BUILD_TARGET"}
     }
     env.update(
@@ -506,11 +415,9 @@ def main():
     uv = capture("uv", "--version", cwd=CORE)
     if not uv.startswith("uv 0.12.8 "):
         parser.error(f"Use uv 0.12.8 for CI parity; found {uv}")
-    pins = json.loads((CORE / "scripts/ci/dependencies.json").read_text())
     evidence = {
         "core_commit": capture("git", "rev-parse", "HEAD", cwd=CORE),
         "core_dirty": bool(capture("git", "status", "--porcelain", cwd=CORE)),
-        "dependencies": pins,
         "workspace": str(root),
         "uv": uv,
         "python": sys.version,
@@ -520,8 +427,8 @@ def main():
     }
     evidence_file = output / "validation.json"
     evidence_file.write_text(json.dumps(evidence, indent=2) + "\n")
-    snapshot_core(core)
-    prepare_siblings(root, pins, args.source_root, args.repository_owner, env)
+    evidence.update(prepare_inputs(root, core, args, env))
+    evidence_file.write_text(json.dumps(evidence, indent=2) + "\n")
     if args.checks == "python":
         python_checks(root, core, output, env, skip_lint=args.skip_lint)
     elif args.checks == "postgres":

@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -22,7 +23,7 @@ SPEC = importlib.util.spec_from_file_location(
 artifacts = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(artifacts)
 REPOSITORY = "toolframe/toolframe-core"
-IDENTITY = {"tree": "a" * 40, "version": "1.2.3", "dependency_owner": "toolframe"}
+IDENTITY = {"tree": "a" * 40, "version": "1.2.3"}
 PR_SOURCE = {
     "repository": REPOSITORY,
     "run_id": 101,
@@ -66,6 +67,53 @@ def write(path, value):
 @pytest.fixture
 def bundle(tmp_path):
     directory = tmp_path / "bundle"
+    selection = directory / "dependency-selection"
+    template = io.BytesIO()
+    with zipfile.ZipFile(template, "w") as archive:
+        archive.writestr(
+            "toolframe_demo_entry_register/templates/entry-register.toml",
+            '[plugins.entry-register]\nsource="pypi:toolframe-demo-entry-register>=0.4.2"\nenabled=true\n'
+            '[plugins.sql-sqlite]\nsource="pypi:toolframe-sql-sqlite>=0.4.1"\nenabled=true\n'
+            '[plugins.web]\nsource="pypi:toolframe-web>=0.1"\n',
+        )
+    packages, wheels, installed = {}, {}, {}
+    for name, version, content in (
+        ("toolframe-sdk", "0.4.1", b"selected sdk wheel"),
+        ("fastapi-cordis", "0.2.2", b"selected cordis wheel"),
+        ("toolframe-demo-entry-register", "0.4.2", template.getvalue()),
+        ("toolframe-sql-sqlite", "0.4.2", b"selected sqlite wheel"),
+        ("toolframe-web", "0.1.1", b"optional web wheel"),
+    ):
+        package = packages[name] = {"version": version}
+        stem = f"{name.replace('-', '_')}-{version}"
+        for kind, suffix, data in (
+            ("wheel", "-py3-none-any.whl", content),
+            ("sdist", ".tar.gz", b"source: " + name.encode()),
+        ):
+            filename = stem + suffix
+            write(selection / (kind + "s") / filename, data)
+            package[kind] = {
+                "filename": filename,
+                "sha256": digest(data),
+                "url": "https://files.pythonhosted.org/" + filename,
+            }
+        wheels[package["wheel"]["filename"]] = digest(content)
+        if name != "toolframe-web":
+            installed[name] = digest(content)
+    write(selection / "selection.json", {"schema": 1, "packages": packages})
+    write(
+        selection / "constraints.txt",
+        "".join(
+            f"{name}=={packages[name]['version']}\n" for name in sorted(packages)
+        ).encode(),
+    )
+    core_wheel = "toolframe_core-1.2.3-py3-none-any.whl"
+    wheels[core_wheel] = installed["toolframe-core"] = digest(core_wheel.encode())
+    plugins = {
+        "entry-register": "toolframe-demo-entry-register",
+        "sql-sqlite": "toolframe-sql-sqlite",
+    }
+    selection_sha256 = artifacts.selection_hash(selection)
     for filename in (
         "toolframe_core-1.2.3-py3-none-any.whl",
         "toolframe_core-1.2.3.tar.gz",
@@ -79,12 +127,20 @@ def bundle(tmp_path):
                 "checks": kind,
                 "core_commit": PR_SOURCE["commit"],
                 "core_dirty": False,
+                "selection_sha256": selection_sha256,
+                "core_sha256": digest(b"toolframe_core-1.2.3-py3-none-any.whl"),
             },
         )
     write(
         directory / "postgres-validation/pytest.xml",
         b'<testsuite><testcase name="integration"/></testsuite>',
     )
+    old_worker = {
+        "id": digest(b"old environment"),
+        "pylock_sha256": digest(b"old lockfile"),
+        "sdk_version": "0.4.1",
+        "sdk_wheel_sha256": digest(b"old SDK"),
+    }
     for target, tag in artifacts.TARGETS.items():
         wheel = f"toolframe-1.2.3-py3-none-{tag}.whl"
         write(directory / f"launcher-wheel-{target}" / wheel, target.encode())
@@ -122,7 +178,16 @@ def bundle(tmp_path):
         for name in ("acceptance.json", "skill.json", "retained.json"):
             write(
                 directory / f"launcher-evidence-{target}" / name,
-                {"binary_sha256": digest(target.encode()), "passed": True},
+                {
+                    "binary_sha256": digest(target.encode()),
+                    "passed": True,
+                    "wheel_sha256": wheels,
+                    "selection_sha256": selection_sha256,
+                    "installed_wheel_sha256": installed,
+                    "installed_plugins": plugins,
+                    "original_environment": old_worker,
+                    "retained_environment": old_worker,
+                },
             )
     artifacts.seal(directory, PR_SOURCE, IDENTITY)
     return directory
@@ -203,7 +268,14 @@ class GitHubFixture:
 def test_pr_main_release_preserves_every_tested_byte(bundle, tmp_path):
     original = artifacts.verify(bundle, IDENTITY)
     main = tmp_path / "main"
-    assert artifacts.reuse(GitHubFixture(bundle), "main", main, MAIN_SOURCE, IDENTITY)
+    assert artifacts.reuse(
+        GitHubFixture(bundle),
+        "main",
+        main,
+        MAIN_SOURCE,
+        IDENTITY,
+        bundle / "dependency-selection",
+    )
     promoted = artifacts.verify(main, IDENTITY)
     assert promoted["files"] == original["files"]
     assert promoted["producer"] == MAIN_SOURCE
@@ -232,18 +304,181 @@ def test_pr_main_release_preserves_every_tested_byte(bundle, tmp_path):
     assert (output / f"toolframe-1.2.3-{target}.tar.gz").exists()
 
 
+def test_new_pypi_release_prevents_main_reuse(bundle, tmp_path):
+    selection = tmp_path / "today"
+    write(selection / "selection.json", {"wheel": digest(b"new selected wheel")})
+    assert not artifacts.reuse(
+        GitHubFixture(bundle),
+        "main",
+        tmp_path / "out",
+        MAIN_SOURCE,
+        IDENTITY,
+        selection,
+    )
+    assert not (tmp_path / "out").exists()
+
+
+def test_forced_release_rebuild_uses_the_verified_main_selection(bundle, tmp_path):
+    main = tmp_path / "main"
+    assert artifacts.reuse(
+        GitHubFixture(bundle),
+        "main",
+        main,
+        MAIN_SOURCE,
+        IDENTITY,
+        bundle / "dependency-selection",
+    )
+    frozen = tmp_path / "frozen"
+    assert artifacts.reuse(
+        GitHubFixture(main, MAIN_SOURCE),
+        "release",
+        tmp_path / "candidate",
+        RELEASE_SOURCE,
+        IDENTITY,
+        freeze_to=frozen,
+    )
+    assert artifacts.inventory(frozen) == artifacts.inventory(
+        main / "dependency-selection"
+    )
+    assert not (tmp_path / "candidate").exists()
+
+
+def test_release_retry_reuses_its_first_selection_before_looking_at_main(
+    tmp_path, monkeypatch
+):
+    receipt = tmp_path / "first-attempt"
+    write(receipt / "selection.json", {"sha256": digest(b"original candidate")})
+    api = GitHubFixture(receipt)
+    api.artifact["name"] = "release-selection"
+    source = {**RELEASE_SOURCE, "run_attempt": 2}
+    frozen = tmp_path / "frozen"
+    assert artifacts.restore_release_receipt(api, source, frozen / "selection.json")
+    assert (frozen / "selection.json").read_bytes() == (
+        receipt / "selection.json"
+    ).read_bytes()
+    monkeypatch.setattr(artifacts, "identity", lambda: IDENTITY)
+    monkeypatch.setattr(artifacts, "producer", lambda: source)
+    monkeypatch.setattr(
+        artifacts,
+        "reuse",
+        lambda *args: pytest.fail("A later main run would change the freeze"),
+    )
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "artifacts.py",
+            "resolve",
+            "--stage",
+            "release",
+            "--output",
+            str(tmp_path / "candidate"),
+            "--frozen-selection",
+            str(frozen),
+        ],
+    )
+    artifacts.main()
+    assert (tmp_path / "output").read_text() == "reused=false\n"
+    assert not (tmp_path / "candidate").exists()
+
+
+def test_release_retry_without_a_receipt_distinguishes_unstarted_and_lost_snapshots(
+    tmp_path,
+):
+    api = GitHubFixture(tmp_path)
+    api.artifact["name"] = "quality"
+    output = tmp_path / "frozen.json"
+    assert not artifacts.restore_release_receipt(api, RELEASE_SOURCE, output)
+    assert not output.exists()
+    api.artifact["name"] = artifacts.ARTIFACT
+    with pytest.raises(ValueError, match="missing"):
+        artifacts.restore_release_receipt(api, RELEASE_SOURCE, output)
+    api.artifact.update(name="release-selection", expired=True)
+    with pytest.raises(ValueError, match="unavailable"):
+        artifacts.restore_release_receipt(api, RELEASE_SOURCE, output)
+
+
+@pytest.mark.parametrize("job", ["python", "postgres", *artifacts.TARGETS])
+def test_seal_rejects_jobs_that_used_different_dependency_inputs(bundle, job):
+    if job in ("python", "postgres"):
+        path = bundle / f"{job}-validation/validation.json"
+        report = json.loads(path.read_text())
+        report["selection_sha256"] = digest(b"different selection")
+    else:
+        path = bundle / f"launcher-evidence-{job}/acceptance.json"
+        report = json.loads(path.read_text())
+        report["wheel_sha256"] = {}
+    write(path, report)
+    with pytest.raises(ValueError, match="different dependency"):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+
+
+@pytest.mark.parametrize("change", ["source", "constraints", "extra", "wheel"])
+def test_seal_rejects_incomplete_or_changed_dependency_files(bundle, change):
+    selection = bundle / "dependency-selection"
+    if change == "source":
+        next((selection / "sdists").glob("*.tar.gz")).unlink()
+    elif change == "constraints":
+        (selection / "constraints.txt").write_text("toolframe-sdk==9.0\n")
+    elif change == "extra":
+        (selection / "sdists/stale.tar.gz").write_bytes(b"unexpected")
+    else:
+        next((selection / "wheels").glob("*.whl")).write_bytes(b"altered")
+    with pytest.raises((OSError, ValueError)):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+
+
+@pytest.mark.parametrize(
+    "change", ["absent", "wrong_sdk", "missing_plugin", "unselected", "wrong_manifest"]
+)
+def test_seal_requires_evidence_for_each_active_native_distribution(bundle, change):
+    path = bundle / "launcher-evidence-aarch64-apple-darwin/acceptance.json"
+    report = json.loads(path.read_text())
+    if change == "absent":
+        del report["installed_wheel_sha256"]
+    elif change == "wrong_sdk":
+        report["installed_wheel_sha256"]["toolframe-sdk"] = digest(b"unused SDK")
+    elif change == "missing_plugin":
+        del report["installed_wheel_sha256"]["toolframe-sql-sqlite"]
+    elif change == "unselected":
+        report["installed_plugins"]["sql-sqlite"] = "toolframe-web"
+    else:
+        report["selection_sha256"] = digest(b"another manifest")
+    write(path, report)
+    with pytest.raises(ValueError, match="installed different"):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+
+
+@pytest.mark.parametrize("change", ["missing", "different", "empty"])
+def test_seal_requires_the_original_worker_lock_on_each_platform(bundle, change):
+    path = bundle / "launcher-evidence-x86_64-apple-darwin/retained.json"
+    report = json.loads(path.read_text())
+    if change == "missing":
+        del report["original_environment"]
+    elif change == "different":
+        report["retained_environment"]["pylock_sha256"] = digest(b"new lockfile")
+    else:
+        report.update(original_environment={}, retained_environment={})
+    write(path, report)
+    with pytest.raises(ValueError, match="retained worker"):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+
+
 @pytest.mark.parametrize(
     "field,value",
-    [("tree", "f" * 40), ("version", "1.2.4"), ("dependency_owner", "other")],
+    [("tree", "f" * 40), ("version", "1.2.4")],
 )
 def test_changed_inputs_cannot_reuse(bundle, tmp_path, field, value):
-    with pytest.raises(ValueError, match="source tree, version or dependency owner"):
+    with pytest.raises(ValueError, match="source tree or version"):
         artifacts.reuse(
             GitHubFixture(bundle),
             "main",
             tmp_path / "out",
             MAIN_SOURCE,
             {**IDENTITY, field: value},
+            bundle / "dependency-selection",
         )
     assert not (tmp_path / "out").exists()
 
@@ -361,7 +596,14 @@ def test_ineligible_sources_fall_back_without_downloading(bundle, tmp_path, cond
         api.run["path"] = ".github/workflows/other.yml"
     else:
         api.pr["base"]["ref"] = "other"
-    assert not artifacts.reuse(api, "main", tmp_path / "out", MAIN_SOURCE, IDENTITY)
+    assert not artifacts.reuse(
+        api,
+        "main",
+        tmp_path / "out",
+        MAIN_SOURCE,
+        IDENTITY,
+        bundle / "dependency-selection",
+    )
     assert api.downloads == 0
 
 
@@ -375,14 +617,28 @@ def test_newer_failure_cannot_be_hidden_by_old_green_pr(bundle, tmp_path):
             run_started_at="2026-10-15T01:00:00Z",
         )
     )
-    assert not artifacts.reuse(api, "main", tmp_path / "out", MAIN_SOURCE, IDENTITY)
+    assert not artifacts.reuse(
+        api,
+        "main",
+        tmp_path / "out",
+        MAIN_SOURCE,
+        IDENTITY,
+        bundle / "dependency-selection",
+    )
     assert api.downloads == 0
 
 
 def test_failed_main_cannot_fall_back_to_green_pr(bundle, tmp_path):
     api = GitHubFixture(bundle)
     api.extra_runs.append(run(MAIN_SOURCE, id=110, conclusion="failure"))
-    assert not artifacts.reuse(api, "main", tmp_path / "out", MAIN_SOURCE, IDENTITY)
+    assert not artifacts.reuse(
+        api,
+        "main",
+        tmp_path / "out",
+        MAIN_SOURCE,
+        IDENTITY,
+        bundle / "dependency-selection",
+    )
     assert api.downloads == 0
 
 
@@ -398,7 +654,14 @@ def test_rerun_started_during_download_invalidates_prior_success(
 
     monkeypatch.setattr(api, "download", rerun)
     with pytest.raises(ValueError, match="changed during download"):
-        artifacts.reuse(api, "main", tmp_path / "out", MAIN_SOURCE, IDENTITY)
+        artifacts.reuse(
+            api,
+            "main",
+            tmp_path / "out",
+            MAIN_SOURCE,
+            IDENTITY,
+            bundle / "dependency-selection",
+        )
     assert not (tmp_path / "out").exists()
 
 
@@ -428,7 +691,12 @@ def test_self_reported_provenance_must_match_server(bundle, tmp_path, field, val
     write(path, data)
     with pytest.raises(ValueError, match="producer|PR merge"):
         artifacts.reuse(
-            GitHubFixture(bundle), "main", tmp_path / "out", MAIN_SOURCE, IDENTITY
+            GitHubFixture(bundle),
+            "main",
+            tmp_path / "out",
+            MAIN_SOURCE,
+            IDENTITY,
+            bundle / "dependency-selection",
         )
 
 
@@ -436,11 +704,25 @@ def test_server_commit_tree_and_merge_parents_are_verified(bundle, tmp_path):
     api = GitHubFixture(bundle)
     api.commit["tree"]["sha"] = "f" * 40
     with pytest.raises(ValueError, match="different source tree"):
-        artifacts.reuse(api, "main", tmp_path / "out", MAIN_SOURCE, IDENTITY)
+        artifacts.reuse(
+            api,
+            "main",
+            tmp_path / "out",
+            MAIN_SOURCE,
+            IDENTITY,
+            bundle / "dependency-selection",
+        )
     api.commit["tree"]["sha"] = IDENTITY["tree"]
     api.commit["parents"] = []
     with pytest.raises(ValueError, match="PR merge"):
-        artifacts.reuse(api, "main", tmp_path / "out", MAIN_SOURCE, IDENTITY)
+        artifacts.reuse(
+            api,
+            "main",
+            tmp_path / "out",
+            MAIN_SOURCE,
+            IDENTITY,
+            bundle / "dependency-selection",
+        )
 
 
 @pytest.mark.parametrize(
@@ -491,7 +773,7 @@ def test_export_rejects_a_different_run(bundle, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "payload", [[], {"schema": 1, "identity": IDENTITY, "producer": [], "origins": []}]
+    "payload", [[], {"schema": 2, "identity": IDENTITY, "producer": [], "origins": []}]
 )
 def test_malformed_manifest_is_a_handled_reuse_error(bundle, payload):
     (bundle / artifacts.MANIFEST).write_text(json.dumps(payload))

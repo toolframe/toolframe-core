@@ -43,7 +43,6 @@ jobs:
     with:
       reuse-stage: release
       rebuild: ${{ inputs.rebuild }}
-    secrets: inherit
 
   publish-core:
     needs: [release-tag, validate]
@@ -67,8 +66,6 @@ jobs:
           name: validated-release
           path: build/candidate/
       - name: Verify and stage the exact Core distributions
-        env:
-          TOOLFRAME_REPOSITORY_OWNER: ${{ vars.TOOLFRAME_REPOSITORY_OWNER || github.repository_owner }}
         run: python scripts/ci/artifacts.py export --bundle build/candidate --kind core --output dist
       - name: Publish Core using its Trusted Publisher
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
@@ -98,8 +95,6 @@ jobs:
           name: validated-release
           path: build/candidate/
       - name: Verify and stage all four exact native wheels
-        env:
-          TOOLFRAME_REPOSITORY_OWNER: ${{ vars.TOOLFRAME_REPOSITORY_OWNER || github.repository_owner }}
         run: python scripts/ci/artifacts.py export --bundle build/candidate --kind wheel --output dist
       - name: Publish the launcher using its Trusted Publisher
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
@@ -127,17 +122,18 @@ jobs:
           name: validated-release
           path: build/candidate/
       - name: Verify and stage the exact release archives
-        env:
-          TOOLFRAME_REPOSITORY_OWNER: ${{ vars.TOOLFRAME_REPOSITORY_OWNER || github.repository_owner }}
         run: python scripts/ci/artifacts.py export --bundle build/candidate --kind release --output releases
       - name: Prepare the public checksum file
         run: |
+          cp build/candidate/dependency-selection/selection.json releases/dependency-selection.json
           cat releases/SHA256SUMS-*.txt > releases/SHA256SUMS
           (cd releases && sha256sum --check SHA256SUMS)
       - name: Attest the exact release assets from this tag
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: releases/*
+          subject-path: |
+            releases/*
+            build/candidate/python-dist/*.whl
       - name: Publish verified executables and checksums
         env:
           GH_TOKEN: ${{ github.token }}
@@ -153,7 +149,7 @@ jobs:
           EOF
           gh release create "$RELEASE_TAG" --verify-tag --title "Toolframe $RELEASE_TAG" \
             --notes-file release-notes.txt releases/*.tar.gz releases/SHA256SUMS \
-            releases/SHA256SUMS-*.txt releases/manifest-*.json releases/*.whl
+            releases/SHA256SUMS-*.txt releases/manifest-*.json releases/*.whl releases/dependency-selection.json
 
   verify-release-downloads:
     name: Public native archive (${{ matrix.target }})
@@ -202,10 +198,15 @@ jobs:
             --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" \
             --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
             --target "$RELEASE_TARGET"
-      - name: Exercise the public archive with published dependencies
+      - name: Exercise the public archive with the selected PyPI artifacts
+        env:
+          UV_INDEX_STRATEGY: first-index
         run: |
+          index=$(python scripts/ci/selection_index.py build/candidate/dependency-selection \
+            build/public-index --public --published-core-wheel build/candidate/python-dist/*.whl)
+          export UV_INDEX="$index"
           python scripts/verify-release.py \
-            --binary build/public-native/bin/toolframe \
+            --binary build/public-native/bin/toolframe --index build/public-index \
             --architecture "$(python -c 'import platform; print(platform.machine())')" \
             --output build/public-native/acceptance.json
           python scripts/verify-skill.py \
@@ -226,6 +227,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      attestations: read
     uses: ./.github/workflows/container.yml
     with:
       publish: true

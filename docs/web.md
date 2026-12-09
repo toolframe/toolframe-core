@@ -11,12 +11,13 @@ Use a Core 0.8 executable or `toolframe-core` Python entry point. Install the CL
 and select the published Web authoring package explicitly:
 
 ```sh
-uv tool install toolframe==0.8.6
+uv tool install 'toolframe>=0.8,<1'
 toolframe --home ./notes-app init
-toolframe --home ./notes-app plugin new notes --from pypi:toolframe-web==0.1.1 --template toolframe-web/notes
+toolframe --home ./notes-app plugin new notes --from 'pypi:toolframe-web>=0.1.0' --template toolframe-web/notes
 toolframe --home ./notes-app web prepare ./notes-app/plugins/notes
 ```
 
+The generator records its exact Web version in the new plugin project.
 Preparation prints a wheel path and SHA-256. It captures source, prepares explicit
 browser assets in a separate staging tree and builds that wheel. The source tree
 stays editable. First preparation can download pinned htmx/Tailwind artifacts;
@@ -30,11 +31,11 @@ Configure the initial application while it is stopped. Keep its generated
 
 ```toml
 [plugins.sql-sqlite]
-source = "pypi:toolframe-sql-sqlite==0.4.1"
+source = "pypi:toolframe-sql-sqlite>=0.4.1,<0.5"
 enabled = true
 
 [plugins.web]
-source = "pypi:toolframe-web==0.1.1"
+source = "pypi:toolframe-web>=0.1.0"
 enabled = true
 
 [plugins.notes]

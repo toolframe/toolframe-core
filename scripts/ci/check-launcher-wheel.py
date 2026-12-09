@@ -13,6 +13,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--wheelhouse", type=Path)
+    parser.add_argument(
+        "--index", type=Path, help="Selection index for candidate installs"
+    )
     parser.add_argument("--python", default="3.14.7")
     parser.add_argument("--architecture", default=platform.machine())
     args = parser.parse_args()
@@ -26,6 +29,10 @@ def main():
     }
     env.pop("VIRTUAL_ENV", None)
     env.pop("PYTHONPATH", None)
+    if args.index:
+        env.update(
+            UV_INDEX=args.index.resolve().as_uri(), UV_INDEX_STRATEGY="first-index"
+        )
     subprocess.run(
         ["uv", "tool", "install", "--python", args.python, str(wheel)],
         env=env,
@@ -58,6 +65,7 @@ def main():
         [
             sys.executable,
             str(root / "scripts/verify-release.py"),
+            *(["--index", str(args.index.resolve())] if args.index else []),
             *links,
             "--binary",
             str(command),

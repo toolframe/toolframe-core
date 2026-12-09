@@ -4,9 +4,8 @@ MCP uses an independent access policy. Existing applications default to public
 MCP. Enable `toolframe-mcp-auth` with the SQLite provider, then use **MCP keys**
 in Dashboard Auth to create a named key, select business permissions and optional
 expiry, and explicitly choose **protected** MCP access. Creating or revoking a
-key never changes access policy. Use the matching SDK, core, FastMCP and Dashboard
-Auth builds from this feature when testing before their coordinated release.
-Public mode grants anonymous business access and ignores external authorization
+key never changes access policy. Public mode grants anonymous business access
+and ignores external authorization
 headers, preserving existing clients. Key grants are enforced in protected mode.
 
 ```toml
@@ -15,12 +14,12 @@ mode = "protected"
 auth_provider = "mcp-auth"
 
 [plugins.mcp-auth]
-source = "pypi:toolframe-mcp-auth==0.3.0"
+source = "pypi:toolframe-mcp-auth>=0.3.1"
 enabled = true
 ```
 
-The package source above is for the published release. During development, use
-the new plugin checkout's absolute path. Apply reviewed TOML edits with
+The package requirement selects a compatible published version on first install.
+During local development, use the plugin checkout's absolute path. Apply reviewed TOML edits with
 `toolframe apply`; the Dashboard policy control uses a revision-checked edit.
 The feature does not silently add a plugin to existing applications or templates.
 
