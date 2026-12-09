@@ -14,6 +14,11 @@ For installation and platform support, see the [README](README.md).
 - Foreground startup shows the local URL and enabled plugins. A single Ctrl+C
   drains workers and exits with status 0 after a clean shutdown.
 
+### Fixed
+
+- Existing applications can restart and reload plugins that require an older
+  SDK patch while keeping their selected wheels and data.
+
 ### Upgrade notes
 
 - Upgrade the launcher and Core to 0.8.6 together. Core requires SDK 0.4.2.

@@ -54,9 +54,14 @@ artifacts or choose a compatible Core runtime, then retry.
 `serve`, restart, `apply`, `enable`, `validate` and `reload` retain an installed
 index selection when its source still matches the composition, including older
 applications that contain a range. These operations verify the captured wheel;
-a missing or modified artifact is an error. A missing environment is restored
-from its saved lock when the Core runtime profile is unchanged. A changed Core/SDK
-profile may require new dependency resolution for the same plugin artifact.
+a missing or modified artifact is an error. Core restores a missing worker
+environment from its saved lock. On a stable SDK patch upgrade, existing workers
+can keep that lock, including an older SDK required by the installed plugin.
+Dashboard and Web groups use their provider's worker SDK when their membership
+changes. New installations and explicit package updates use Core's selected SDK.
+
+A tracing change, a different SDK minor version, or a worker that also depends
+on Core can require new dependency resolution for the same plugin artifact.
 
 To select a new release within a named recipe's original range:
 

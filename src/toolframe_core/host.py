@@ -949,7 +949,9 @@ class Host:
                         for resource in graph.definitions[owner].resources
                     )
                 ]
-                environment = await self.packages.cohort_environment(cohort, extra="ui")
+                environment = await self.packages.cohort_environment(
+                    cohort, extra="ui", provider=proposed[dashboard]
+                )
                 proposed[dashboard] = {
                     **proposed[dashboard],
                     "ui_environment": environment,
@@ -969,7 +971,7 @@ class Host:
                     )
                 ]
                 environment = await self.packages.cohort_environment(
-                    cohort, extra="web"
+                    cohort, extra="web", provider=proposed[web]
                 )
                 proposed[web] = {**proposed[web], "web_environment": environment}
                 stages[stage] = {"status": "passed", "environment": environment["id"]}
@@ -1603,7 +1605,7 @@ class Host:
                     prior = proposed[name]
                     profile = "web" if definition.provider_kind == "web" else "ui"
                     environment = await self.packages.cohort_environment(
-                        cohort, extra=profile
+                        cohort, extra=profile, provider=prior
                     )
                     proposed[name] = {
                         **prior,

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import sys
@@ -25,6 +26,7 @@ from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.version import InvalidVersion, Version
 from toolframe_sdk import (
     PROTOCOL_VERSION,
     PluginDefinition,
@@ -322,23 +324,42 @@ class Packages:
             target.write_bytes(data)
         return target, identifier
 
-    def runtime_requirements(self):
-        requirements = [f"toolframe-sdk=={SDK_VERSION}"]
-        wheel = self.sdk_wheel()
+    def runtime_requirements(self, profile):
+        version = profile["sdk_version"]
+        requirements = [f"toolframe-sdk=={version}"]
+        wheel = None
+        if version == SDK_VERSION:
+            wheel = self.sdk_wheel()
+        elif checksum := profile["sdk_sha256"]:
+            if not isinstance(checksum, str) or not re.fullmatch(
+                r"[0-9a-f]{64}", checksum
+            ):
+                raise PluginError("artifact_hash_mismatch", "Invalid retained SDK hash")
+            directory = self.root / "artifacts" / checksum
+            matches = list(directory.glob("*.whl"))
+            if (
+                len(matches) != 1
+                or hashlib.sha256(matches[0].read_bytes()).hexdigest() != checksum
+            ):
+                raise PluginError(
+                    "artifact_hash_mismatch",
+                    "Retained SDK wheel is missing or modified",
+                )
+            wheel = matches[0]
         if wheel:
             metadata = wheel_metadata(wheel, runtime=False)
             if (metadata["distribution"], metadata["version"]) != (
                 "toolframe-sdk",
-                SDK_VERSION,
+                version,
             ):
                 raise PluginError(
                     "sdk_version_mismatch",
-                    "The SDK wheel must match Core's selected SDK",
+                    "The SDK wheel must match the selected worker SDK",
                 )
             stored, _ = self.artifact(wheel)
             requirements.append(f"toolframe-sdk @ {stored.as_uri()}")
         if self.tracing:
-            requirements.append(f"toolframe-sdk[tracing]=={SDK_VERSION}")
+            requirements.append(f"toolframe-sdk[tracing]=={version}")
         return requirements
 
     async def resolve(
@@ -346,12 +367,14 @@ class Packages:
         requirements,
         *,
         runtime=True,
+        runtime_profile=None,
         no_deps=False,
         no_build=False,
         stable=(),
         find_links=(),
     ):
-        """Resolve one existing isolation boundary with Core's SDK held fixed."""
+        """Resolve package requirements with an exact SDK for the worker environment."""
+        profile = runtime_profile or (self.runtime_profile() if runtime else None)
         with tempfile.TemporaryDirectory(dir=self.root / "tmp") as temporary:
             temporary = Path(temporary)
             input_file = temporary / "requirements.in"
@@ -359,15 +382,16 @@ class Packages:
                 "\n".join(
                     [
                         *requirements,
-                        *(self.runtime_requirements() if runtime else []),
+                        *(self.runtime_requirements(profile) if runtime else []),
                     ]
                 )
                 + "\n"
             )
             constraints = temporary / "constraints.txt"
-            constraints.write_text(
-                f"toolframe-sdk=={SDK_VERSION}\ntoolframe-core=={CORE_VERSION}\n"
-            )
+            if runtime:
+                constraints.write_text(
+                    f"toolframe-sdk=={profile['sdk_version']}\ntoolframe-core=={CORE_VERSION}\n"
+                )
             lockfile = temporary / "pylock.toml"
             try:
                 await command(
@@ -414,7 +438,7 @@ class Packages:
                     ),
                     {
                         "requirements": requirements,
-                        "sdk": SDK_VERSION,
+                        "sdk": profile["sdk_version"] if profile else SDK_VERSION,
                         "core": CORE_VERSION,
                         "python": platform.python_version(),
                         "platform": platform.platform(),
@@ -734,7 +758,37 @@ class Packages:
             else None,
         }
 
-    async def environment(self, artifacts, *, ui=False, extra=None, authoring=False):
+    @staticmethod
+    def reusable_environment(environment, current):
+        """Keep existing worker locks across stable SDK patches with the same tracing mode."""
+        saved = environment.get("runtime_profile")
+        if saved == current:
+            return True
+        if not isinstance(saved, dict) or saved.keys() != current.keys():
+            return False
+        if saved["tracing"] != current["tracing"]:
+            return False
+        try:
+            previous = Version(saved["sdk_version"])
+            active = Version(current["sdk_version"])
+            locked = tomllib.loads(environment["lock"])["packages"]
+            names = {canonicalize_name(package["name"]) for package in locked}
+        except InvalidVersion, TypeError, KeyError, tomllib.TOMLDecodeError:
+            return False
+        # A worker importing Core must resolve against the running Core version.
+        return (
+            "toolframe-sdk" in names
+            and "toolframe-core" not in names
+            and previous.release[:2] == active.release[:2]
+            and previous.epoch == active.epoch
+            and previous < active
+            and not previous.is_prerelease
+            and not active.is_prerelease
+        )
+
+    async def environment(
+        self, artifacts, *, ui=False, extra=None, authoring=False, runtime_profile=None
+    ):
         extra = extra or ("ui" if ui else "backend")
         ui = extra == "ui"
         requirements = []
@@ -761,8 +815,16 @@ class Packages:
                     "artifact_hash_mismatch", "Captured wheel was modified"
                 )
             requirements.append(f"{name}{suffix} @ {path.as_uri()}")
-        profile = {"authoring": True} if authoring else self.runtime_profile()
-        document = await self.resolve(requirements, runtime=not authoring)
+        profile = (
+            {"authoring": True}
+            if authoring
+            else runtime_profile or self.runtime_profile()
+        )
+        document = await self.resolve(
+            requirements,
+            runtime=not authoring,
+            runtime_profile=None if authoring else profile,
+        )
         for package in document.get("packages", []):
             for wheel in package.get("wheels", []):
                 if wheel.get("url", "").startswith("file://"):
@@ -822,18 +884,25 @@ class Packages:
         )
         atomic_write(target / ".ready", environment["id"])
 
-    async def cohort_environment(self, artifacts, *, extra):
+    async def cohort_environment(self, artifacts, *, extra, provider):
+        current = self.runtime_profile()
+        saved = provider["environment"]
+        profile = (
+            saved["runtime_profile"]
+            if self.reusable_environment(saved, current)
+            else current
+        )
         identities = {item["plugin_id"]: item["id"] for item in artifacts}
         for item in artifacts:
             environment = item.get(extra + "_environment")
             if (
                 environment
                 and item.get(extra + "_cohort") == identities
-                and environment.get("runtime_profile") == self.runtime_profile()
+                and environment.get("runtime_profile") == profile
             ):
                 await self.restore_environment(environment)
                 return environment
-        return await self.environment(artifacts, extra=extra)
+        return await self.environment(artifacts, extra=extra, runtime_profile=profile)
 
     async def prepare(
         self, identifier, source, config, *, retained=None, artifact=None
@@ -868,7 +937,7 @@ class Packages:
                 "source": retained["source"],
             }
             environment = retained["environment"]
-            if environment.get("runtime_profile") != self.runtime_profile():
+            if not self.reusable_environment(environment, self.runtime_profile()):
                 environment = None
             else:
                 await self.restore_environment(environment)
