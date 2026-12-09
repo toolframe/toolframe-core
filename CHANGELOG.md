@@ -19,6 +19,11 @@ For installation and platform support, see the [README](README.md).
 - Existing applications can restart and reload plugins that require an older
   SDK patch while keeping their selected wheels and data.
 
+### Security
+
+- The Distroless image includes Debian's glibc security update on both Linux
+  architectures.
+
 ### Upgrade notes
 
 - Upgrade the launcher and Core to 0.8.6 together. Core requires SDK 0.4.2.

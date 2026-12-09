@@ -1,3 +1,4 @@
+libc6
 libcap2
 libproc2-0
 libssl3t64

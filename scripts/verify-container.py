@@ -131,17 +131,34 @@ def verify(args):
             .read_text()
             .splitlines()
         )
-        docker(
+        loader = {
+            "x86_64": "/lib64/ld-linux-x86-64.so.2",
+            "aarch64": "/lib/ld-linux-aarch64.so.1",
+        }[machine]
+        inventory_probe = """
+import subprocess, sys
+from email.parser import Parser
+from pathlib import Path
+
+loader, *packages = sys.argv[1:]
+inventory = Path('/var/lib/dpkg/status.d')
+assert not Path('/usr/bin/git').exists()
+assert all((inventory / name).is_file() for name in packages)
+version = Parser().parsestr((inventory / 'libc6').read_text())['Version']
+banner = subprocess.check_output([loader, '--version'], text=True).splitlines()[0]
+assert f'(Debian GLIBC {version})' in banner, (version, banner)
+print(version)
+"""
+        report["glibc_version"] = docker(
             *run,
             "--entrypoint",
             "/opt/toolframe/python3",
             args.image,
             "-c",
-            "from pathlib import Path; "
-            "assert not Path('/usr/bin/git').exists(); "
-            "root = Path('/var/lib/dpkg/status.d'); "
-            f"assert all((root / name).is_file() for name in {packages!r})",
-        )
+            inventory_probe,
+            loader,
+            *packages,
+        ).stdout.strip()
         report["copied_package_inventory"] = True
     # Verify PID 1 adopts and reaps an orphan after its original parent exits.
     reaping_probe = """
