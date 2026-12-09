@@ -1,32 +1,57 @@
 """Expose the verified first-party wheels to uv while leaving other projects on PyPI."""
 
 import argparse
+import hashlib
 import html
 import json
 import shutil
+import sys
+import time
 import tomllib
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import quote
 
 from selection import download, file_hash, record, verify_directory
 
 
-def published_core_wheel(version, filename):
-    release = json.loads(
-        download(f"https://pypi.org/pypi/toolframe-core/{version}/json")
-    )
-    matches = [
-        item
-        for item in release["urls"]
-        if item["filename"] == filename and not item["yanked"]
-    ]
-    if len(matches) != 1:
-        raise ValueError(f"Expected one available PyPI Core wheel: {filename}")
-    artifact = matches[0]
-    result = record({"url": artifact["url"], "hashes": artifact["digests"]})
-    if result["filename"] != filename:
-        raise ValueError("Published Core wheel URL differs from its filename")
-    return result
+def published_core_wheel(version, filename, expected=None):
+    """Wait for the just-published Core file to appear across PyPI's CDN edges."""
+    url = f"https://pypi.org/pypi/toolframe-core/{version}/json"
+    for delay in (0, 5, 10, 20, 40, 60):
+        if delay:
+            print(f"Waiting {delay}s for PyPI to serve {filename}", file=sys.stderr)
+            time.sleep(delay)
+        try:
+            release = json.loads(download(url))
+            matches = [item for item in release["urls"] if item["filename"] == filename]
+            if release.get("info", {}).get("yanked") or any(
+                item["yanked"] for item in matches
+            ):
+                raise ValueError(f"PyPI withdrew the expected Core wheel: {filename}")
+            if not matches:
+                continue
+            if len(matches) != 1:
+                raise ValueError(f"Expected one PyPI Core wheel: {filename}")
+            item = matches[0]
+            artifact = record({"url": item["url"], "hashes": item["digests"]})
+            if artifact["filename"] != filename:
+                raise ValueError("Published Core wheel URL differs from its filename")
+            if expected is not None and artifact["sha256"] != expected:
+                raise ValueError(
+                    "Published Core wheel differs from the candidate validated in this run"
+                )
+            data = download(artifact["url"])
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+            continue
+        if hashlib.sha256(data).hexdigest() != artifact["sha256"]:
+            raise ValueError(
+                f"Public PyPI file differs from its recorded SHA-256: {filename}"
+            )
+        return artifact, data
+    raise ValueError(f"PyPI did not serve the expected Core wheel: {filename}")
 
 
 def build_index(
@@ -69,15 +94,11 @@ def build_index(
     if core_wheel is not None and core_wheel.name != filename:
         raise ValueError("Expected the current candidate Core wheel")
     if published_core or download_core is not None:
-        artifact = published_core_wheel(project["version"], filename)
+        expected = file_hash(core_wheel) if core_wheel is not None else None
+        artifact, data = published_core_wheel(project["version"], filename, expected)
         if download_core is not None:
             download_core.mkdir(parents=True, exist_ok=False)
-            core_wheel = download_core / filename
-            core_wheel.write_bytes(download(artifact["url"]))
-        if file_hash(core_wheel) != artifact["sha256"]:
-            raise ValueError(
-                "Published Core wheel differs from the candidate validated in this run"
-            )
+            (download_core / filename).write_bytes(data)
         add(project["name"], filename, artifact["sha256"], artifact["url"])
     elif image_core:
         # This location stays valid in the final image after the build mount is gone.

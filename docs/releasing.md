@@ -107,7 +107,10 @@ archive members and checks the executable's SHA-256 before staging it.
 
 Each runner then executes the downloaded binary through the release and skill
 acceptance probes in disposable application homes. The public PyPI wheel for
-Core must match the tested candidate. The remaining first-party wheels come
+Core must match the tested candidate. Verification reads the exact version's
+PyPI metadata and downloads the wheel from its recorded URL. A missing listing
+or file gets six attempts with 135 seconds of backoff in total. A withdrawn or
+mismatched wheel fails verification immediately. The remaining first-party wheels come
 from the exact public URLs and hashes in the attested dependency selection.
 The Intel macOS probe starts with an empty companion cache. The
 `public-native-<target>` workflow artifacts retain attestation verification,

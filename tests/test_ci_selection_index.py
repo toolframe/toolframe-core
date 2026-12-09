@@ -9,6 +9,7 @@ import sys
 import tomllib
 import zipfile
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
@@ -162,6 +163,85 @@ def test_public_index_uses_immutable_pypi_links_and_sealed_core(
             public=True,
             published_core=True,
         )
+
+
+def test_public_core_waits_for_version_metadata_wheel_listing_and_file(
+    index, monkeypatch
+):
+    name = "toolframe_core-1.2.3-py3-none-any.whl"
+    url = "https://files.pythonhosted.org/packages/abc/" + name
+    data = b"published Core"
+    checksum = hashlib.sha256(data).hexdigest()
+    item = {
+        "filename": name,
+        "url": url,
+        "yanked": False,
+        "digests": {"sha256": checksum},
+    }
+    version_url = "https://pypi.org/pypi/toolframe-core/1.2.3/json"
+    responses = iter(
+        [
+            (version_url, None),
+            (
+                version_url,
+                json.dumps({"urls": [{"filename": "toolframe_core-1.2.3.tar.gz"}]}),
+            ),
+            (version_url, json.dumps({"urls": [item]})),
+            (url, None),
+            (version_url, json.dumps({"urls": [item]})),
+            (url, data),
+        ]
+    )
+    delays = []
+
+    def fetch(address):
+        expected, body = next(responses)
+        assert address == expected
+        if body is None:
+            raise HTTPError(address, 404, "not visible yet", {}, None)
+        return body
+
+    monkeypatch.setattr(index, "download", fetch)
+    monkeypatch.setattr(index.time, "sleep", delays.append)
+    chosen, body = index.published_core_wheel("1.2.3", name, checksum)
+    assert (chosen["sha256"], body) == (checksum, data)
+    assert delays == [5, 10, 20]
+
+
+@pytest.mark.parametrize(
+    "failure", ["hash", "bytes", "withdrawn", "duplicate", "forbidden", "absent"]
+)
+def test_public_core_retries_only_missing_files(index, monkeypatch, failure):
+    name = "toolframe_core-1.2.3-py3-none-any.whl"
+    url = "https://files.pythonhosted.org/packages/abc/" + name
+    data = b"published"
+    checksum = hashlib.sha256(data).hexdigest()
+    item = {
+        "filename": name,
+        "url": url,
+        "yanked": failure == "withdrawn",
+        "digests": {"sha256": "f" * 64 if failure == "hash" else checksum},
+    }
+    delays, calls = [], []
+
+    def fetch(address):
+        calls.append(address)
+        if failure == "forbidden":
+            raise HTTPError(address, 403, "forbidden", {}, None)
+        if address == url:
+            return b"different bytes"
+        items = (
+            [] if failure == "absent" else [item] * (2 if failure == "duplicate" else 1)
+        )
+        return json.dumps({"urls": items})
+
+    monkeypatch.setattr(index, "download", fetch)
+    monkeypatch.setattr(index.time, "sleep", delays.append)
+    with pytest.raises((ValueError, HTTPError)):
+        index.published_core_wheel("1.2.3", name, checksum)
+    assert delays == ([5, 10, 20, 40, 60] if failure == "absent" else [])
+    if failure == "hash":
+        assert url not in calls
 
 
 @pytest.fixture
