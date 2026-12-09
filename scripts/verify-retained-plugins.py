@@ -321,6 +321,11 @@ def main():
     finally:
         stop(process, log)
     before = (home / "toolframe.toml").read_bytes()
+    original_links = (
+        tomlkit.parse(before.decode("utf-8")).get("packages", {}).get("find_links", [])
+    )
+    if "TOOLFRAME_WHEELHOUSE" not in previous_env:
+        assert original_links == []
     token_before = (home / ".toolframe/management.token").read_bytes()
     process, log, status = start(new, "upgraded", 6)
     try:
@@ -362,7 +367,7 @@ def main():
             final["plugins"]["entry-register"]["source"]
             == original["desired"]["source"]
         )
-        assert final.get("packages", {}).get("find_links", []) == []
+        assert final.get("packages", {}).get("find_links", []) == original_links
         assert (home / ".toolframe/management.token").read_bytes() == token_before
         record(
             "New executable previews/enables/reloads/validates/applies the retained old package with unchanged version, wheel identity, source pin and business data"
