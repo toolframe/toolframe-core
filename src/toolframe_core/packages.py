@@ -38,6 +38,7 @@ from toolframe_sdk import __version__ as SDK_VERSION
 from toolframe_sdk.tracing import tracing_requested
 
 from . import __version__ as CORE_VERSION
+from ._paths import VENV_PYTHON, relocate_lock
 from .config import atomic_write
 from .process import WorkerProcess, child_environment
 
@@ -296,7 +297,7 @@ class Packages:
         for link in self.settings.find_links:
             parsed = urllib.parse.urlsplit(link)
             if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
-                path = Path(urllib.parse.unquote(parsed.path))
+                path = Path.from_uri(link)
             elif "://" not in link:
                 path = self.home / link
             else:
@@ -484,9 +485,7 @@ class Packages:
         expected = item.get("hashes", {}).get("sha256")
         url = item["url"]
         if url.startswith("file://"):
-            shutil.copyfile(
-                Path(urllib.parse.unquote(urllib.parse.urlsplit(url).path)), target
-            )
+            shutil.copyfile(Path.from_uri(url), target)
         else:
             await self.download(url, target, expected)
         actual = hashlib.sha256(target.read_bytes()).hexdigest()
@@ -727,7 +726,7 @@ class Packages:
             stored, wheel_hash = self.artifact(wheel)
             result = {
                 **metadata,
-                "artifact": str(stored.relative_to(self.home)),
+                "artifact": stored.relative_to(self.home).as_posix(),
                 "artifact_hash": wheel_hash,
                 "source": provenance,
             }
@@ -828,13 +827,11 @@ class Packages:
         for package in document.get("packages", []):
             for wheel in package.get("wheels", []):
                 if wheel.get("url", "").startswith("file://"):
-                    path = Path(
-                        urllib.parse.unquote(urllib.parse.urlsplit(wheel["url"]).path)
-                    )
+                    path = Path.from_uri(wheel["url"])
                     stored, checksum = self.artifact(path)
                     wheel["url"] = stored.as_uri()
                     wheel["hashes"] = {"sha256": checksum}
-        lock = tomlkit.dumps(document).replace(str(self.home), "${TOOLFRAME_HOME}")
+        lock = tomlkit.dumps(relocate_lock(document, self.home, expand=False))
         key = digest(
             {
                 "lock": lock,
@@ -847,7 +844,7 @@ class Packages:
         )
         environment = {
             "id": key,
-            "python": f".toolframe/environments/{key}/bin/python",
+            "python": f".toolframe/environments/{key}/{VENV_PYTHON}",
             "lock": lock,
             "runtime_profile": profile,
         }
@@ -860,7 +857,7 @@ class Packages:
         if (
             (target / ".ready").is_file()
             and (target / ".ready").read_text() == environment["id"]
-            and (target / "bin/python").is_file()
+            and (target / VENV_PYTHON).is_file()
         ):
             return
         if target.exists():
@@ -870,7 +867,12 @@ class Packages:
         )
         expanded = target / "pylock.toml"
         expanded.write_text(
-            environment["lock"].replace("${TOOLFRAME_HOME}", str(self.home))
+            tomlkit.dumps(
+                relocate_lock(
+                    tomlkit.parse(environment["lock"]), self.home, expand=True
+                )
+            ),
+            encoding="utf-8",
         )
         await command(
             self.uv,
@@ -878,7 +880,7 @@ class Packages:
             "pip",
             "sync",
             "--python",
-            target / "bin/python",
+            target / VENV_PYTHON,
             *self.flags(),
             expanded,
         )

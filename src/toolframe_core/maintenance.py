@@ -18,7 +18,7 @@ import subprocess
 import tomllib
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urlsplit
 
 from packaging.markers import Marker
@@ -28,6 +28,7 @@ from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 from toolframe_sdk import PluginError
 
+from ._paths import VENV_PYTHON, expand_url
 from .config import Composition, ConfigFile, HostLock, validate_plugin_id
 from .state import StateSettings
 
@@ -155,6 +156,7 @@ def _relative(value):
         or not value
         or "\\" in value
         or PurePosixPath(value).is_absolute()
+        or any(PureWindowsPath(part).drive for part in value.split("/"))
         or any(part in {"", ".", ".."} for part in value.split("/"))
     ):
         _fail(message="Application paths must be safe home-relative paths")
@@ -316,7 +318,7 @@ def _environment(home, value, artifacts, wheels):
     identity = value.get("id")
     if not isinstance(identity, str) or not _HASH.fullmatch(identity):
         _fail(message="A retained environment identity is invalid")
-    if value.get("python") != f".toolframe/environments/{identity}/bin/python":
+    if value.get("python") != f".toolframe/environments/{identity}/{VENV_PYTHON}":
         _fail(message="A retained environment path is invalid")
     lock = tomllib.loads(value["lock"])
     if lock.get("lock-version") != "1.0":
@@ -383,7 +385,7 @@ def _environment(home, value, artifacts, wheels):
                 or not isinstance(wheel.get("hashes"), dict)
             ):
                 _fail(message="A dependency wheel record is invalid")
-            uri = urlsplit(wheel.get("url", "").replace("${TOOLFRAME_HOME}", str(home)))
+            uri = urlsplit(expand_url(wheel.get("url", ""), home))
             checksum = wheel.get("hashes", {}).get("sha256")
             filename = unquote(PurePosixPath(uri.path).name)
             _relative(filename)
@@ -409,7 +411,7 @@ def _environment(home, value, artifacts, wheels):
                 _fail(message="A dependency wheel must have a locked SHA256")
             if uri.scheme == "file" and uri.netloc in ("", "localhost"):
                 try:
-                    relative = Path(unquote(uri.path)).relative_to(home).as_posix()
+                    relative = Path.from_uri(uri.geturl()).relative_to(home).as_posix()
                 except ValueError:
                     _fail(message="A dependency wheel escapes the application home")
             elif uri.scheme == "https":
