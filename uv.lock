@@ -1372,7 +1372,7 @@ wheels = [
 
 [[package]]
 name = "toolframe-core"
-version = "0.8.6"
+version = "0.8.7"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -1440,7 +1440,7 @@ dev = [
 
 [[package]]
 name = "toolframe-sdk"
-version = "0.4.2"
+version = "0.4.3"
 source = { editable = "../toolframe-sdk" }
 dependencies = [
     { name = "jsonschema" },
