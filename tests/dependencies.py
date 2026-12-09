@@ -20,11 +20,11 @@ import tomlkit
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = Path(__file__).resolve().parents[1] / "build/package-fixtures"
 VERSIONS = {
-    "toolframe-sdk": "0.4.1",
-    "toolframe-core": "0.8.5",
-    "toolframe-web": "0.1.0",
-    "toolframe-streamlit-dashboard": "0.5.1",
-    "toolframe-dashboard-auth": "0.2.1",
+    "toolframe-sdk": "0.4.2",
+    "toolframe-core": "0.8.6",
+    "toolframe-web": "0.1.1",
+    "toolframe-streamlit-dashboard": "0.5.2",
+    "toolframe-dashboard-auth": "0.2.2",
     "toolframe-sql-sqlite": "0.4.1",
     "toolframe-sql-postgres": "0.2.1",
     "toolframe-fastmcp": "0.3.1",
@@ -32,7 +32,7 @@ VERSIONS = {
     "toolframe-demo-entry-register": "0.4.2",
     "toolframe-auth": "0.3.1",
     "toolframe-mcp-auth": "0.3.1",
-    "toolframe-oidc-auth": "0.3.2",
+    "toolframe-oidc-auth": "0.3.3",
 }
 
 

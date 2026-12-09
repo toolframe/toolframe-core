@@ -40,9 +40,9 @@ unpublished authoring version can be downloaded.
 An explicit source reads and caches one wheel, without installing its dependencies:
 
 ```sh
-toolframe --home APP template list --from wheel:/path/to/toolframe_web-0.1.0-py3-none-any.whl
-toolframe --home APP template show toolframe-web/notes --from wheel:/path/to/toolframe_web-0.1.0-py3-none-any.whl --json
-toolframe --home APP plugin new notes --from wheel:/path/to/toolframe_web-0.1.0-py3-none-any.whl --template toolframe-web/notes
+toolframe --home APP template list --from wheel:/path/to/toolframe_web-0.1.1-py3-none-any.whl
+toolframe --home APP template show toolframe-web/notes --from wheel:/path/to/toolframe_web-0.1.1-py3-none-any.whl --json
+toolframe --home APP plugin new notes --from wheel:/path/to/toolframe_web-0.1.1-py3-none-any.whl --template toolframe-web/notes
 ```
 
 For a version published with authoring metadata, or a matching version supplied
@@ -50,8 +50,8 @@ through package `find_links` / the launcher's `--wheelhouse`, the equivalent ind
 source is:
 
 ```sh
-toolframe template list --from pypi:toolframe-web==0.1.0
-toolframe --home APP plugin new notes --from pypi:toolframe-web==0.1.0 --template toolframe-web/notes
+toolframe template list --from pypi:toolframe-web==0.1.1
+toolframe --home APP plugin new notes --from pypi:toolframe-web==0.1.1 --template toolframe-web/notes
 ```
 
 These commands require that wheel to be available; the catalog does not promise
@@ -210,7 +210,7 @@ A generated source project selects the owner with:
 
 ```toml
 [tool.toolframe.authoring]
-source = "pypi:toolframe-web==0.1.0"
+source = "pypi:toolframe-web==0.1.1"
 ```
 
 Core reads the owner's manifest, prepares its isolated environment and calls

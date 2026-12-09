@@ -63,13 +63,15 @@ def test_valid_clean_report_passes():
 
 
 @pytest.mark.parametrize(
-    "missing", ["libcap2", "libproc2-0", "libssl3t64", "libsystemd0", "procps", "tini"]
+    "missing",
+    ["libc6", "libcap2", "libproc2-0", "libssl3t64", "libsystemd0", "procps", "tini"],
 )
 def test_distroless_scan_must_identify_every_copied_package(missing):
     source = report()
     copied = [
         {"Name": name, "Version": "1.0"}
         for name in (
+            "libc6",
             "libcap2",
             "libproc2-0",
             "libssl3t64",

@@ -115,7 +115,7 @@ async def prepare_selection(
             candidates[name] = pin_candidate(candidates[name], request.source)
     for provider, extra, cohort in cohorts(candidates, bindings, enabled):
         environment = await packages.cohort_environment(
-            list(cohort.values()), extra=extra
+            list(cohort.values()), extra=extra, provider=candidates[provider]
         )
         identities = {name: value["id"] for name, value in cohort.items()}
         # A staged page can retain its future UI lock without restaging the

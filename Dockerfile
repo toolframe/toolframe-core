@@ -30,7 +30,7 @@ COPY --from=uv-builder /src/uv/LICENSE-APACHE /src/uv/LICENSE-MIT /licenses/
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
-ARG TOOLFRAME_VERSION=0.8.5
+ARG TOOLFRAME_VERSION=0.8.6
 ARG TOOLFRAME_REVISION
 LABEL org.opencontainers.image.source="https://github.com/toolframe/toolframe-core" \
       org.opencontainers.image.title="Toolframe" \
@@ -82,8 +82,8 @@ CMD ["serve", "--host", "0.0.0.0"]
 
 FROM runtime AS distroless-dependencies
 USER root
-# Core uses ps to reconcile worker ownership. Retain the final base's libc and
-# loader, and copy only ps's additional shared libraries under their SONAMEs.
+# Core uses ps to reconcile worker ownership. Copy ps's extra libraries under
+# their SONAMEs. The complete libc6 package below supplies libc and its loader.
 # Include dpkg status fragments so scanners can identify these copied components.
 WORKDIR /opt/distroless-files
 RUN mkdir -p var/lib/dpkg/status.d \
@@ -98,18 +98,22 @@ RUN mkdir -p var/lib/dpkg/status.d \
     && dpkg-query -s procps > var/lib/dpkg/status.d/procps \
     && dpkg-query -s tini > var/lib/dpkg/status.d/tini
 
-# Distroless ships libssl3t64. Use the same Debian security update as runtime,
-# including its engines, documentation and package checksums.
+# Use the Debian runtime's signed packages for glibc and OpenSSL. Keep each
+# library, loader and package inventory at the same revision.
 WORKDIR /tmp
-RUN apt-get update \
-    && apt-get download "libssl3t64=$(dpkg-query -W -f='${Version}' libssl3t64)" \
-    && dpkg-deb --extract libssl3t64_*.deb /opt/distroless-files \
-    && cd /opt/distroless-files/var/lib/dpkg/status.d \
-    && dpkg-query -s libssl3t64 > libssl3t64 \
-    && dpkg-query --control-show libssl3t64 md5sums > libssl3t64.md5sums
+RUN set -eu; \
+    apt-get update; \
+    inventory=/opt/distroless-files/var/lib/dpkg/status.d; \
+    for package in libc6 libssl3t64; do \
+        version=$(dpkg-query -W -f='${Version}' "$package"); \
+        apt-get download "$package=$version"; \
+        dpkg-deb --extract "${package}"_*.deb /opt/distroless-files; \
+        dpkg-query -s "$package" > "$inventory/$package"; \
+        dpkg-query --control-show "$package" md5sums > "$inventory/$package.md5sums"; \
+    done
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS distroless
-ARG TOOLFRAME_VERSION=0.8.5
+ARG TOOLFRAME_VERSION=0.8.6
 ARG TOOLFRAME_REVISION
 LABEL org.opencontainers.image.source="https://github.com/toolframe/toolframe-core" \
       org.opencontainers.image.title="Toolframe (Distroless)" \

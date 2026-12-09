@@ -4,6 +4,7 @@ import base64
 import hashlib
 import html
 import threading
+import tomllib
 import zipfile
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +16,7 @@ from toolframe_sdk import PluginError
 from toolframe_sdk import __version__ as SDK_VERSION
 
 from toolframe_core.config import PackageSettings, PluginRequest
-from toolframe_core.packages import Packages
+from toolframe_core.packages import Packages, wheel_metadata
 from toolframe_core.selection import prepare_selection
 
 
@@ -211,6 +212,77 @@ async def test_backend_and_requested_extras_participate_in_backtracking(index):
         "version"
     ] == "1.0"
     assert (await packages.capture("pypi:fixture-choice>=1,<2"))["version"] == "1.2"
+
+
+@pytest.mark.parametrize(
+    "sdk,tracing,checksum,depends_on_core,expected",
+    [
+        ("0.4.1", False, None, False, True),
+        ("0.4.1", True, None, False, False),
+        ("0.4.1", False, None, True, False),
+        ("0.4.2", False, "d" * 64, False, False),
+        ("0.4.3", False, None, False, False),
+        ("0.3.9", False, None, False, False),
+    ],
+)
+def test_retained_worker_profile(sdk, tracing, checksum, depends_on_core, expected):
+    current = {"sdk_version": "0.4.2", "sdk_sha256": None, "tracing": False}
+    lock = '[[packages]]\nname = "toolframe-sdk"\n'
+    if depends_on_core:
+        lock += '[[packages]]\nname = "toolframe-core"\n'
+    saved = {
+        "runtime_profile": {
+            "sdk_version": sdk,
+            "sdk_sha256": checksum,
+            "tracing": tracing,
+        },
+        "lock": lock,
+    }
+    assert Packages.reusable_environment(saved, current) is expected
+
+
+def test_retained_cohort_requires_original_sdk_wheel(index, tmp_path):
+    packages, _, _ = index
+    wheel = make_wheel(tmp_path / "local-sdk", "toolframe-sdk", "0.4.1")
+    stored, checksum = packages.artifact(wheel)
+    profile = {"sdk_version": "0.4.1", "sdk_sha256": checksum, "tracing": False}
+    assert packages.runtime_requirements(profile) == [
+        "toolframe-sdk==0.4.1",
+        f"toolframe-sdk @ {stored.as_uri()}",
+    ]
+    stored.write_bytes(b"modified")
+    with pytest.raises(PluginError, match="missing or modified"):
+        packages.runtime_requirements(profile)
+
+
+async def test_changed_dashboard_group_keeps_its_retained_provider_sdk(index):
+    packages, publish, _ = index
+    publish("toolframe-sdk", "0.4.1")
+
+    def captured(name, sdk):
+        wheel = publish(name, "1.0", plugin=name, requires=[sdk])
+        path, checksum = packages.artifact(wheel)
+        return {
+            **wheel_metadata(wheel),
+            "artifact": str(path.relative_to(packages.home)),
+            "artifact_hash": checksum,
+            "id": checksum,
+        }
+
+    provider = captured("dashboard", "toolframe-sdk==0.4.1")
+    page = captured("page", "toolframe-sdk>=0.4.1,<1")
+    profile = {"sdk_version": "0.4.1", "sdk_sha256": None, "tracing": False}
+    provider["environment"] = await packages.environment(
+        [provider], runtime_profile=profile
+    )
+    combined = await packages.cohort_environment(
+        [provider, page], extra="ui", provider=provider
+    )
+    versions = {
+        p["name"]: p["version"] for p in tomllib.loads(combined["lock"])["packages"]
+    }
+    assert versions == {"dashboard": "1.0", "page": "1.0", "toolframe-sdk": "0.4.1"}
+    assert combined["runtime_profile"] == profile
 
 
 async def test_core_requirement_cannot_downgrade_the_host(index):

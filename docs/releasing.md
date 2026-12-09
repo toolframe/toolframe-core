@@ -8,15 +8,14 @@ contains no Python wheels; it resolves Core and selected plugins from PyPI.
 
 ## Coordinated release
 
-Core selects SDK 0.4.1 and requires Cordis 0.2.2. Publish Entry Register 0.4.2
-before Core 0.8.5. Its named recipe resolves bounded plugin ranges and freezes
-the compatible stable selections before first serve; see
-[application recipes](application-templates.md).
+Core 0.8.6 requires SDK 0.4.2 and Cordis 0.2.2. The Entry Register recipe
+selects a compatible stable release in the range `>=0.4.2,<0.5` and freezes
+plugin versions before first serve. See [application recipes](application-templates.md).
 
 The release validation combination uses SQLite 0.4.1, auth 0.3.1,
-dashboard-auth 0.2.1, Dashboard 0.5.1, Web 0.1.0, `toolframe-fastmcp` 0.3.1,
+dashboard-auth 0.2.2, Dashboard 0.5.2, Web 0.1.1, `toolframe-fastmcp` 0.3.1,
 llms-txt 0.3.0 and Entry Register 0.4.2. Optional
-versions are PostgreSQL 0.2.1, MCP Auth 0.3.1, OIDC Auth 0.3.2, Jobs 0.2.1 and
+versions are PostgreSQL 0.2.1, MCP Auth 0.3.1, OIDC Auth 0.3.3, Jobs 0.2.1 and
 Backup 0.2.2. Backup uses the public Core operator API and supports gateway mounts.
 
 Each repository owns its tag, validation and `publish.yml`. Publish dependencies
@@ -25,7 +24,7 @@ the public Web sdist by hash. The Web repository may remain private; its PyPI
 wheel and sdist are public. See [CI](ci.md) for source acquisition and local
 prepublication artifacts.
 
-Publish `toolframe-core==0.8.5` and `toolframe==0.8.5` together through Core's
+Publish `toolframe-core==0.8.6` and `toolframe==0.8.6` together through Core's
 workflow after the dependency combination is available. Core and launcher versions
 must match. The launcher resolves the package versions selected by the template;
 its native wheel does not bundle Python distributions.
@@ -61,7 +60,7 @@ credentials; see [CI](ci.md).
 ## Validate and publish
 
 `ci.yml` validates Core's wheel/sdist, real PostgreSQL integration and native
-launcher wheels on four platforms. Publication is manual: select tag `v0.8.5`
+launcher wheels on four platforms. Publication is manual: select tag `v0.8.6`
 for `publish.yml` to publish to PyPI.
 The tag must match both Python and Cargo versions. Branches and mismatched tags
 fail before validation.
@@ -147,7 +146,7 @@ Prepublication acceptance supplies matching local wheels explicitly. After all
 uploads, run in a fresh environment:
 
 ```sh
-uv tool install toolframe==0.8.5
+uv tool install toolframe==0.8.6
 toolframe --version
 toolframe --home ./release-check init --template entry-register
 toolframe --home ./release-check serve
@@ -155,7 +154,7 @@ toolframe --home ./release-check serve
 toolframe --home ./release-check open
 ```
 
-Repeat with `uvx --from toolframe==0.8.5 toolframe ...` and with the downloaded
+Repeat with `uvx --from toolframe==0.8.6 toolframe ...` and with the downloaded
 native archive. Compare the archive SHA-256 with `SHA256SUMS`. The automated
 consumer probe can be repeated without a test wheelhouse:
 
