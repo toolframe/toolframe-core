@@ -90,7 +90,7 @@ round-trip and an OpenSSL version check before a candidate manifest is written.
      --out-dir build/native-update/published-check
    cp build/native-update/candidate/intel-companion.json scripts/ci/intel-companion.json
    python3.14 scripts/ci/validate.py --checks launcher \
-     --target x86_64-apple-darwin --source-root /path/to/sibling-repositories \
+     --target x86_64-apple-darwin \
      --output build/check-updated-companion
    ```
 

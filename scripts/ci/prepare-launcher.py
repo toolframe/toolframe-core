@@ -1,51 +1,51 @@
 """Prepare native sources and a separate wheelhouse used only for CI acceptance."""
 
 import argparse
-import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
-from validate import CORE, prepare_siblings, snapshot_core
+from selection import verify_directory
+from validate import CORE, core_distributions, selection_wheels
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True)
-    parser.add_argument("--repository-owner", required=True)
+    parser.add_argument("--selection", type=Path, required=True)
+    parser.add_argument("--core-dist", type=Path, required=True)
     args = parser.parse_args()
     root = CORE / "build/launcher-inputs"
-    core = root / "workspace/toolframe-core"
-    core.mkdir(parents=True, exist_ok=False)
     env = {
         key: value
         for key, value in os.environ.items()
         if key not in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"}
     }
-    pins = json.loads((CORE / "scripts/ci/dependencies.json").read_text())
-    snapshot_core(core)
-    prepare_siblings(root, pins, CORE.parent, args.repository_owner, env)
+    selection = args.selection.resolve()
+    verify_directory(selection)
+    candidate = core_distributions(
+        CORE, root / "core-dist", env, args.core_dist.resolve()
+    )
     wheels = root / "validation-wheels"
-    wheels.mkdir()
-    for repository in ("toolframe-core", *pins):
-        subprocess.run(
-            [
-                "uv",
-                "build",
-                "--no-sources",
-                "--wheel",
-                "--out-dir",
-                str(wheels),
-                str(root / "workspace" / repository),
-            ],
-            env=env,
-            check=True,
-        )
+    selection_wheels(selection, wheels, candidate)
+    index = root / "index"
+    subprocess.run(
+        [
+            sys.executable,
+            CORE / "scripts/ci/selection_index.py",
+            selection,
+            index,
+            "--core-wheel",
+            candidate,
+        ],
+        check=True,
+    )
     if args.target == "x86_64-apple-darwin":
         subprocess.run(
             [
                 sys.executable,
-                str(core / "scripts/ci/intel_companion.py"),
+                str(CORE / "scripts/ci/intel_companion.py"),
                 "fetch",
                 "--out-dir",
                 str(wheels),

@@ -48,7 +48,7 @@ def contract(bundle, repository, tag, commit, run_id, target):
     if (
         not re.fullmatch(r"[0-9A-Za-z.+-]+", version)
         or tag != f"v{version}"
-        or candidate.get("schema") != 1
+        or candidate.get("schema") != 2
     ):
         raise ValueError("Release tag does not match the validated version")
     expected_producer = {
@@ -124,6 +124,14 @@ def contract(bundle, repository, tag, commit, run_id, target):
         if digest(source) != candidate["files"][name]["sha256"]:
             raise ValueError("Aggregate checksum source differs from its sealed hash")
         combined.append(source.read_bytes())
+    selection_path = "dependency-selection/selection.json"
+    selection_hash = digest(bundle / selection_path)
+    if (
+        selection_hash != candidate.get("selection_sha256")
+        or selection_hash != candidate["files"][selection_path]["sha256"]
+    ):
+        raise ValueError("Published dependency selection differs from its sealed hash")
+    records["dependency-selection.json"] = selection_hash
     records["SHA256SUMS"] = hashlib.sha256(b"".join(combined)).hexdigest()
     return manifest, records
 

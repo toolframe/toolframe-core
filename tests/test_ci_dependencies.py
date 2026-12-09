@@ -1,4 +1,4 @@
-"""Release source distributions retain their pinned identity and extraction boundary."""
+"""CI checks the actual package selection, retained evidence and isolated sources."""
 
 import hashlib
 import importlib.util
@@ -73,8 +73,7 @@ def test_validation_preserves_evidence_and_retires_only_successful_scratch(
         return "a" * 40 if command[1] == "rev-parse" else ""
 
     monkeypatch.setattr(validation, "capture", capture)
-    monkeypatch.setattr(validation, "snapshot_core", lambda destination: None)
-    monkeypatch.setattr(validation, "prepare_siblings", lambda *args: None)
+    monkeypatch.setattr(validation, "prepare_inputs", lambda *args: {})
 
     def check(root, core, destination, environment, *, skip_lint):
         assert not skip_lint
@@ -116,69 +115,211 @@ def sdist(tmp_path, *, version="0.1.0", member="pyproject.toml", name="toolframe
     return archive, pin, root
 
 
-def test_supplied_sdist_matches_published_pin(tmp_path, monkeypatch):
+def test_verified_source_extraction(tmp_path):
     archive, pin, root = sdist(tmp_path)
-    monkeypatch.setenv("TOOLFRAME_CI_SDIST_DIR", str(archive.parent))
-    validation.prepare_sdist(root, "toolframe-web", pin)
-    assert (root / "workspace/toolframe-web/pyproject.toml").is_file()
+    from ci.selection import extract_sdist
 
-
-def test_corrupt_source_is_rejected_before_extraction(tmp_path, monkeypatch):
-    archive, pin, root = sdist(tmp_path)
-    archive.write_bytes(archive.read_bytes() + b"changed")
-    monkeypatch.setenv("TOOLFRAME_CI_SDIST_DIR", str(archive.parent))
-    with pytest.raises(ValueError, match="hash mismatch"):
-        validation.prepare_sdist(root, "toolframe-web", pin)
-    assert not (root / "sdists").exists()
+    target = root / "workspace/toolframe-web"
+    extract_sdist(archive, "toolframe-web", pin["version"], target)
+    assert (target / "pyproject.toml").is_file()
 
 
 @pytest.mark.parametrize(
     "name,version", [("another-package", "0.1.0"), ("toolframe-web", "0.2.0")]
 )
-def test_source_metadata_must_match_pinned_identity(
-    tmp_path, monkeypatch, name, version
-):
-    archive, pin, root = sdist(tmp_path, name=name, version=version)
-    monkeypatch.setenv("TOOLFRAME_CI_SDIST_DIR", str(archive.parent))
+def test_source_metadata_must_match_selected_identity(tmp_path, name, version):
+    archive, _, root = sdist(tmp_path, name=name, version=version)
+    from ci.selection import extract_sdist
+
+    target = root / "workspace/toolframe-web"
     with pytest.raises(ValueError, match="identity mismatch"):
-        validation.prepare_sdist(root, "toolframe-web", pin)
-    assert not (root / "workspace/toolframe-web").exists()
+        extract_sdist(archive, "toolframe-web", "0.1.0", target)
+    assert not target.exists()
 
 
-def test_source_cannot_escape_extraction_directory(tmp_path, monkeypatch):
-    archive, pin, root = sdist(tmp_path, member="../../escape.toml")
-    monkeypatch.setenv("TOOLFRAME_CI_SDIST_DIR", str(archive.parent))
+def test_source_cannot_escape_extraction_directory(tmp_path):
+    archive, _, root = sdist(tmp_path, member="../../escape.toml")
+    from ci.selection import extract_sdist
+
     with pytest.raises(tarfile.FilterError):
-        validation.prepare_sdist(root, "toolframe-web", pin)
-    assert not (root / "sdists/escape.toml").exists()
+        extract_sdist(
+            archive, "toolframe-web", "0.1.0", root / "workspace/toolframe-web"
+        )
+    assert not (root / "escape.toml").exists()
 
 
-def test_changed_index_hash_is_rejected_without_downloading_source(
-    tmp_path, monkeypatch
-):
-    _, pin, root = sdist(tmp_path)
-    monkeypatch.delenv("TOOLFRAME_CI_SDIST_DIR", raising=False)
-    calls = []
+@pytest.mark.parametrize("unavailable", ["", "wheel", "sdist", "wrong-hash"])
+def test_selection_requires_two_available_verified_pypi_files(monkeypatch, unavailable):
+    from ci import selection
 
-    def request(url, timeout):
-        calls.append(url)
-        assert timeout == 30
-        return io.BytesIO(
-            json.dumps(
-                {
-                    "urls": [
-                        {
-                            "filename": "toolframe_web-0.1.0.tar.gz",
-                            "packagetype": "sdist",
-                            "url": "https://files.pythonhosted.org/toolframe_web-0.1.0.tar.gz",
-                            "digests": {"sha256": "0" * 64},
-                        }
-                    ]
-                }
-            ).encode()
+    name, version = "toolframe-auth", "1.2.3"
+    wheel = "toolframe_auth-1.2.3-py3-none-any.whl"
+    source = "toolframe_auth-1.2.3.tar.gz"
+    prefix = "https://files.pythonhosted.org/packages/"
+    digest = "a" * 64
+
+    def compile_lock(command, *, cwd, env, check, stderr, text):
+        assert check
+        assert "--no-sources" in command
+        assert (
+            cwd / "constraints.txt"
+        ).read_text() == f"toolframe-core @ {selection.ROOT.as_uri()}\n"
+        assert command[command.index("--prerelease") + 1] == "disallow"
+        assert (
+            command[command.index("--default-index") + 1] == "https://pypi.org/simple"
+        )
+        assert command[-1].read_text().splitlines() == [
+            "toolframe-sdk==0.4.2",
+            "toolframe-auth>=1.2",
+        ]
+        (cwd / "pylock.toml").write_text(
+            f'[[packages]]\nname = "{name}"\nversion = "{version}"\n'
+            f'sdist = {{ url = "{prefix}{source}", hashes = {{ sha256 = "{digest}" }} }}\n'
+            f'wheels = [{{ url = "{prefix}{wheel}", hashes = {{ sha256 = "{digest}" }} }}]\n'
         )
 
-    monkeypatch.setattr(validation.urllib.request, "urlopen", request)
-    with pytest.raises(ValueError, match="metadata hash mismatch"):
-        validation.prepare_sdist(root, "toolframe-web", pin)
-    assert calls == ["https://pypi.org/pypi/toolframe-web/0.1.0/json"]
+    def published(url):
+        assert url == f"https://pypi.org/pypi/{name}/{version}/json"
+        return json.dumps(
+            {
+                "urls": [
+                    {
+                        "filename": filename,
+                        "yanked": unavailable == kind,
+                        "url": prefix + filename,
+                        "digests": {
+                            "sha256": "b" * 64
+                            if unavailable == "wrong-hash"
+                            else digest
+                        },
+                    }
+                    for kind, filename in [("wheel", wheel), ("sdist", source)]
+                ]
+            }
+        )
+
+    monkeypatch.setattr(selection.subprocess, "run", compile_lock)
+    monkeypatch.setattr(selection, "download", published)
+    requirements = ["toolframe-sdk==0.4.2", "toolframe-auth>=1.2"]
+    if unavailable:
+        with pytest.raises(ValueError, match="unavailable or yanked"):
+            selection.resolve_environment(requirements, {name})
+    else:
+        assert selection.resolve_environment(requirements, {name})[name]["wheel"] == {
+            "filename": wheel,
+            "url": prefix + wheel,
+            "sha256": digest,
+        }
+
+
+def test_modified_distribution_stops_the_shared_download(tmp_path, monkeypatch):
+    from ci import selection
+
+    package = {"version": "1.0"}
+    for kind, suffix in (("wheel", "-py3-none-any.whl"), ("sdist", ".tar.gz")):
+        filename = "toolframe_auth-1.0" + suffix
+        package[kind] = {
+            "filename": filename,
+            "url": "https://files.pythonhosted.org/" + filename,
+            "sha256": hashlib.sha256(b"selected bytes").hexdigest(),
+        }
+        (tmp_path / (kind + "s")).mkdir()
+    monkeypatch.setattr(selection, "download", lambda url: b"changed bytes")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        selection.fetch_files(tmp_path, {"toolframe-auth": package})
+    assert not any((tmp_path / "wheels").iterdir())
+    assert not any((tmp_path / "sdists").iterdir())
+
+
+def test_resolve_keeps_worker_extras_and_freezes_transitive_first_party_wheels(
+    monkeypatch,
+):
+    from ci import selection
+
+    assert (
+        selection.with_extra("toolframe-auth[existing]>=0.3", "backend")
+        == "toolframe-auth[backend,existing]>=0.3"
+    )
+    prefix = "https://files.pythonhosted.org/packages/"
+    frozen = {"toolframe-sdk": {"version": "0.4.2"}}
+    resolved = ("toolframe-auth", "toolframe-transitive")
+    digest = "b" * 64
+
+    def uv_compile(command, *, cwd, env, check, stderr, text):
+        assert command[-1].read_text() == "toolframe-auth[backend]>=0.3\n"
+        assert "toolframe-sdk==0.4.2" in (cwd / "constraints.txt").read_text()
+        assert (
+            f"toolframe-core @ {selection.ROOT.as_uri()}"
+            in (cwd / "constraints.txt").read_text()
+        )
+        assert "UV_DEFAULT_INDEX" not in env
+        assert "PIP_INDEX_URL" not in env
+        packages = [
+            '[[packages]]\nname = "toolframe-sdk"\nversion = "0.4.2"',
+            '[[packages]]\nname = "toolframe-core"\nversion = "9.0"',
+        ]
+        for name in resolved:
+            stem = name.replace("-", "_") + "-1.0"
+            packages.append(
+                f'[[packages]]\nname = "{name}"\nversion = "1.0"\n'
+                f'sdist = {{url = "{prefix}{stem}.tar.gz", hashes = {{sha256 = "{digest}"}}}}\n'
+                f'wheels = [{{url = "{prefix}{stem}-py3-none-any.whl", hashes = {{sha256 = "{digest}"}}}}]'
+            )
+        (cwd / "pylock.toml").write_text("\n".join(packages))
+
+    def pypi(url):
+        name = url.split("/")[-3]
+        assert name in resolved
+        stem = name.replace("-", "_") + "-1.0"
+        return json.dumps(
+            {
+                "urls": [
+                    {
+                        "filename": stem + suffix,
+                        "url": prefix + stem + suffix,
+                        "yanked": False,
+                        "digests": {"sha256": digest},
+                    }
+                    for suffix in (".tar.gz", "-py3-none-any.whl")
+                ]
+            }
+        )
+
+    monkeypatch.setenv("UV_DEFAULT_INDEX", "https://unused.invalid")
+    monkeypatch.setenv("PIP_INDEX_URL", "https://unused.invalid")
+    monkeypatch.setattr(selection.subprocess, "run", uv_compile)
+    monkeypatch.setattr(selection, "download", pypi)
+    records = selection.resolve_environment(
+        ["toolframe-auth[backend]>=0.3"], {"toolframe-auth"}, frozen
+    )
+    assert set(records) == set(resolved)
+    assert records["toolframe-transitive"]["sdist"]["sha256"] == digest
+
+
+def test_shared_dashboard_backtracks_when_the_newest_page_backend_is_incompatible(
+    monkeypatch,
+):
+    from ci import selection
+
+    page = "toolframe-page"
+    sdk = "toolframe-sdk==0.4.2"
+    calls = []
+
+    def solve(requirements, names, frozen):
+        assert names == {page}
+        calls.append(requirements)
+        if page in frozen:
+            if frozen[page]["version"] == "1.1":
+                raise selection.NoCompatibleVersion("page 1.1 backend needs SDK 0.5")
+            return {}
+        return {page: {"version": "1.0" if f"{page}!=1.1" in requirements else "1.1"}}
+
+    monkeypatch.setattr(selection, "resolve_environment", solve)
+    chosen = selection.resolve_cohort({page: f"{page}>=1"}, [page], "ui", {}, sdk)
+    assert chosen[page]["version"] == "1.0"
+    assert calls == [
+        [sdk, f"{page}[ui]>=1"],
+        [sdk, f"{page}[backend]>=1"],
+        [sdk, f"{page}[ui]>=1", f"{page}!=1.1"],
+        [sdk, f"{page}[backend]>=1"],
+    ]

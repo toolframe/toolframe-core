@@ -254,20 +254,28 @@ For ordinary application changes, CI runs the full application scenario on
 Distroless amd64 and runs smoke checks on the other three images. Changes
 affecting packaging, the native launcher or container runtime expand full
 verification to all four images, as do publication and manual container runs.
-CI scans each tested image. It exports the Linux executable and matching Core
-wheel from that run's verified `validated-release` bundle. The image prepares
-Core from this wheel, so changes to the launcher, uv compatibility and Python
-runtime are exercised together before publication. Other Python dependencies
-resolve from the package index. The final `CI result` requires container
-verification and security checks to succeed for changes that build images.
+CI scans each tested image. The Linux executable, Core wheel and selected PyPI
+dependencies come from that run's verified `validated-release` bundle. The
+image prepares Core with the candidate wheel and selected SDK and Cordis
+wheels. Online template initialization and first startup use a temporary index
+of the same first-party files on both architectures. Cold offline commands and
+offline recreation with the retained data volume run with the image's own
+filesystem and environment. The verifier compares the host and active plugin
+wheel hashes with the selection, including each backend, UI and web environment.
+The report records the manifest hash, active plugins and observed wheel hashes.
+The published image uses normal package indexes for subsequent installs. The final `CI result`
+requires container verification and security checks for changes that build images.
 
 To rebuild the images for a published release, run the **Container images**
 workflow on its release tag. To include base-image updates merged since that
 release, select `main` while it still declares the published version and its
-uv pin is compatible with the released launcher. The workflow downloads the
-launcher from that release and validates all four images. Enable `publish` to
-update the GHCR tags after validation. This workflow can also retry a failed
-container publication using the existing Python packages and release assets.
+uv pin is compatible with the released launcher. A tag run or a request to
+publish downloads `dependency-selection.json` from that version's GitHub Release,
+verifies its attestation and the public Core wheel's attestation against the
+release tag commit, and restores the recorded PyPI files by SHA-256. A manual
+branch run with publication disabled resolves current stable dependencies once
+for all four images. Enable `publish` to update the GHCR tags after validation.
+For a release predating the manifest, use the workflow at its original tag.
 
 The workflow logs in with `GITHUB_TOKEN` and `packages: write`; no personal token
 is required in CI. The image source label links the package to this repo.

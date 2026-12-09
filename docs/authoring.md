@@ -54,8 +54,9 @@ toolframe template list --from pypi:toolframe-web==0.1.1
 toolframe --home APP plugin new notes --from pypi:toolframe-web==0.1.1 --template toolframe-web/notes
 ```
 
-These commands require that wheel to be available; the catalog does not promise
-its publication. Source trees, Git repositories and source archives are not
+These examples select the exact authoring wheel. To generate a new project from
+a published range, follow the [Web Notes quick start](web.md#create-a-notes-application).
+Source trees, Git repositories and source archives are not
 accepted for metadata discovery. Build their wheels separately first. HTTPS wheel
 sources are also supported, with the existing optional SHA-256 URL fragment.
 An unsupported manifest version, malformed version requirement, invalid schema,

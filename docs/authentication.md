@@ -35,14 +35,14 @@ dashboard_auth = "dashboard-auth"
 failure_mode = "closed"   # new applications keep protected access closed during outages
 
 [plugins.auth]
-source = "pypi:toolframe-auth==0.3.0"
+source = "pypi:toolframe-auth>=0.3.1,<0.4"
 enabled = true
 [plugins.auth.config]
 session_max_seconds = 604800
 session_idle_seconds = 86400
 
 [plugins.dashboard-auth]
-source = "pypi:toolframe-dashboard-auth==0.2.0"
+source = "pypi:toolframe-dashboard-auth>=0.2.1,<0.3"
 enabled = true
 ```
 
@@ -168,8 +168,8 @@ still apply. Generated `plugins/` business source is never overwritten.
 After compatible storage and presentation providers are installed and Core is running:
 
 ```sh
-toolframe --home APP plugin add pypi:toolframe-auth==0.3.0 --enable
-toolframe --home APP plugin add pypi:toolframe-dashboard-auth==0.2.0 --enable
+toolframe --home APP plugin add 'pypi:toolframe-auth>=0.3.1,<0.4' --enable
+toolframe --home APP plugin add 'pypi:toolframe-dashboard-auth>=0.2.1,<0.3' --enable
 ```
 
 The standard binary supplies these wheels. Open **Access passwords** through the

@@ -13,8 +13,10 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+from functools import partial
 from pathlib import Path
 
+from ci import installed_locks
 from verification_workspace import create_workspace, managed_verification
 
 
@@ -22,6 +24,35 @@ def port():
     with socket.socket() as connection:
         connection.bind(("127.0.0.1", 0))
         return connection.getsockname()[1]
+
+
+def wait_for_activation(read_status, enabled, server, log_path, *, timeout=300):
+    deadline = time.monotonic() + timeout
+    active = set()
+    while True:
+        if server.poll() is not None:
+            raise RuntimeError(f"Server exited; see {log_path}")
+        try:
+            status = read_status()
+            active = set(installed_locks.active_plugins(status["plugins"]))
+            if status["application"] == "ready" and active == enabled:
+                return status
+            failed = [
+                op
+                for op in status["operations"]
+                if op["status"] in ("failed", "failed_recovered")
+            ]
+            if failed:
+                raise RuntimeError(json.dumps(failed))
+        except FileNotFoundError, urllib.error.URLError:
+            # First startup may still be creating the local management token.
+            pass
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Application did not finish activating; missing plugins: {sorted(enabled - active)}, "
+                f"unexpected active plugins: {sorted(active - enabled)}; see {log_path}"
+            )
+        time.sleep(0.1)
 
 
 @managed_verification
@@ -35,6 +66,11 @@ def main():
         "--wheelhouse",
         type=Path,
         help="Optional external wheels; omit to verify the published PyPI installation",
+    )
+    parser.add_argument(
+        "--index",
+        type=Path,
+        help="Verify the installed host and workers against this CI wheel selection",
     )
     parser.add_argument("--architecture", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -58,12 +94,20 @@ def main():
         "VIRTUAL_ENV",
     ):
         environment.pop(name, None)
+    if args.index:
+        environment.update(
+            UV_INDEX=args.index.resolve().as_uri(), UV_INDEX_STRATEGY="first-index"
+        )
     if args.uv_path:
         environment["TOOLFRAME_UV"] = str(args.uv_path.resolve())
     if wheels is None:
         # A previous cache must not hide a missing public dependency.
         environment["UV_CACHE_DIR"] = str(root / "uv-cache")
         environment["UV_PYTHON_INSTALL_DIR"] = str(root / "python")
+    offline_environment = environment.copy()
+    if args.index:
+        offline_environment.pop("UV_INDEX", None)
+        offline_environment.pop("UV_INDEX_STRATEGY", None)
     wheel_args = ["--wheelhouse", str(wheels)] if wheels else []
     reports = {
         "architecture": args.architecture,
@@ -142,10 +186,12 @@ def main():
         command(*initialize)
         composition = tomllib.loads((home / "toolframe.toml").read_text())
         identity = composition["application"]["id"]
+        enabled = installed_locks.enabled_plugin_ids(composition)
         if wheels is None:
             assert composition.get("packages", {}).get("find_links", []) == []
         for offline in (False, True):
             arguments = [str(binary), *wheel_args]
+            server_env = offline_environment if offline else environment
             if offline:
                 arguments += ["--offline"]
             # Launcher-only options leave the default serve command intact.
@@ -154,33 +200,19 @@ def main():
             with (root / f"{template}-{offline}.log").open("w") as log:
                 server = subprocess.Popen(
                     arguments,
-                    env=environment,
+                    env=server_env,
                     cwd=home,
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=log,
                 )
                 try:
-                    deadline = time.monotonic() + 300
-                    while True:
-                        if server.poll() is not None:
-                            raise RuntimeError(f"Server exited; see {log.name}")
-                        try:
-                            status = request(home, endpoint, "/_toolframe/v1/status")
-                            if status["application"] == "ready":
-                                break
-                            failed = [
-                                op
-                                for op in status["operations"]
-                                if op["status"] in ("failed", "failed_recovered")
-                            ]
-                            if failed:
-                                raise RuntimeError(json.dumps(failed))
-                        except urllib.error.URLError, FileNotFoundError:
-                            pass
-                        if time.monotonic() > deadline:
-                            raise TimeoutError(f"{template} did not become ready")
-                        time.sleep(0.1)
+                    status = wait_for_activation(
+                        partial(request, home, endpoint, "/_toolframe/v1/status"),
+                        enabled,
+                        server,
+                        log.name,
+                    )
                     assert (
                         status["core"] == "ready"
                         and (home / "data/core.sqlite").is_file()
@@ -253,8 +285,22 @@ def main():
                         "status",
                         "--json",
                         "--check",
+                        env=server_env,
                     )
                     if template != "empty":
+                        if args.index:
+                            evidence = installed_locks.verify(
+                                args.index,
+                                installed_locks.collect(root / "runtime", home),
+                                status["plugins"],
+                            )
+                            if offline and any(
+                                reports[key] != value for key, value in evidence.items()
+                            ):
+                                raise ValueError(
+                                    "Offline recreation changed the selected host or worker wheels"
+                                )
+                            reports.update(evidence)
                         service = "/_toolframe/v1/services/entry-register/entry-register.entries/"
                         if not offline:
                             created = request(
@@ -337,7 +383,7 @@ def main():
                         and "Stopped." in Path(log.name).read_text().splitlines()
                     ), f"Server shutdown failed: {server.returncode}"
     cold = {
-        **environment,
+        **offline_environment,
         "TOOLFRAME_RUNTIME_ROOT": str(root / "missing-runtime"),
         "UV_CACHE_DIR": str(root / "missing-cache"),
         "UV_PYTHON_INSTALL_DIR": str(root / "missing-python"),

@@ -122,6 +122,8 @@ def index(tmp_path, monkeypatch):
         )
         return artifact
 
+    # This resolver fixture owns every version, including historical SDK wheels.
+    monkeypatch.delenv("UV_INDEX", raising=False)
     sdk = publish("toolframe-sdk", SDK_VERSION)
     monkeypatch.setenv("TOOLFRAME_SDK_WHEEL", str(sdk))
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))

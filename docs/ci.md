@@ -50,25 +50,24 @@ paths of a rename.
 
 ## Reusing validated artifacts
 
-PR source updates run complete validation. A successful run seals the Python
-distributions, all four native wheel/release sets and their test evidence into
-`validated-release`, retained for 30 days. Main can promote a matching bundle
-from the same-repository PR merged as that commit. Manual publication can then
-promote the successful main CI bundle for the exact tag commit. Both promotions
-preserve the original package and executable bytes.
+PR source updates run complete validation. A successful run seals the selected
+PyPI files, Core distributions, four native wheel/archive sets and test reports
+into `validated-release`, retained for 30 days. Main resolves the current
+dependencies before looking for a matching bundle. If a compatible release
+appeared since the PR, main tests the new selection across all platforms.
 
-Reuse requires the complete Git tree, package versions and dependency owner to
-match. The source run must belong to this repository's `ci.yml`, and its latest
-attempt must have completed successfully. GitHub artifact digests, producer
-commits, complete file hashes and installed-launcher evidence are verified.
-Fork PR artifacts are not promoted into main; main validates those changes afresh.
-An older green run cannot override a newer failed or incomplete validation.
+Promotion requires an identical Git tree, matching Core and launcher versions,
+and a successful latest attempt from this repository's `ci.yml`. Main also
+requires the same SHA-256 for the dependency selection. Fork PRs receive fresh
+main validation. Manual publication can promote the successful main bundle for
+the exact tag commit, including its frozen dependencies and original binaries.
 
-Missing, expired, corrupt or mismatched artifacts, or a lookup/download failure,
-select complete validation. No failed check becomes successful merely because
-reuse was attempted. Set `rebuild` in a manual CI/publication dispatch to force
-fresh checks and builds. Re-running all jobs also bypasses reuse. See the
-[artifact contract](artifacts.md) for provenance and publication recovery.
+An absent, expired or mismatched bundle triggers complete validation. Set
+`rebuild` or rerun all jobs to force fresh builds and checks. During publication
+the first attempt uses the verified main selection if available. If there is no
+eligible main bundle, the tag run freezes a new selection. Rerunning the same
+publication uses its original manifest. See the [artifact contract](artifacts.md)
+for provenance and recovery.
 
 ## Dependency updates and build pins
 
@@ -84,40 +83,57 @@ on each supported Linux architecture.
 Third-party actions use full commit IDs. Runtime uv compatibility is a separate
 contract in [runtime preparation](runtime.md).
 
-## Coordinated source dependencies
+## Published dependency selection
 
-[`scripts/ci/dependencies.json`](../scripts/ci/dependencies.json) pins the SDK,
-Cordis and the providers needed by integration tests. CI fetches each exact
-Git commit from the trusted owner in `TOOLFRAME_REPOSITORY_OWNER`, defaulting to
-`github.repository_owner`. For private siblings, supply a read-only
-`TOOLFRAME_READ_TOKEN` secret with access to those repositories. The ordinary
-repository token cannot read private siblings; fork PRs also do not receive
-repository secrets. Public repositories need no extra token.
+Each ordinary CI run selects the newest compatible stable, non-yanked releases
+from PyPI. Core's [runtime requirements](../pyproject.toml) fix the exact SDK
+and Cordis versions for the host. The [template catalog](../src/toolframe_core/templates.json)
+sets the Entry Register range. The selected wheel supplies the application recipe
+and its plugin ranges. [Additional test requirements](../scripts/ci/dependencies.json)
+cover PostgreSQL, MCP Auth, OIDC Auth and Web.
 
-Web source is supplied by its versioned PyPI sdist, pinned by SHA-256 in the same
-manifest. Validation verifies the index hash, downloaded bytes, package identity,
-and archive layout before use. This does not require access to the Web source
-repository. For prepublication local checks, `TOOLFRAME_CI_SDIST_DIR` may point to
-the directory containing that exact validated sdist; the same hash is required.
+Each worker resolves its `backend` extra alongside the selected SDK. Dependencies
+on Core must accept this checkout's candidate version. Streamlit Dashboard,
+Entry Register and Dashboard Auth resolve their `ui` extras together because
+their pages run in one environment. Web resolves its `web` extra separately.
+Additional Toolframe packages required by those environments join the same
+selection. These jobs use public PyPI files and need no sibling checkouts or
+repository credentials.
 
-Local validation uses the pinned Git objects from sibling checkouts. It archives
-those revisions into a temporary workspace, preserving the original working
-trees. Core's current tracked and nonignored new files are copied there. Ignored
-caches, environments, artifacts and local notes are excluded. The source root
-can be selected explicitly for worktree development.
+A new application resolves its recipe and locks its plugin versions before the first serve.
+Existing applications retain their captured wheels across restarts.
+See [application recipes](application-templates.md).
+
+The resolver records each package's name and version and the filename, public
+URL and SHA-256 of its wheel and sdist in `selection.json`. Jobs share those
+files and a single Core candidate wheel and sdist built from the checkout.
+Install tests use verified wheels. Tests that inspect external source, or
+modify a fixture before building it, extract that version's verified sdist.
+Python, PostgreSQL, native launcher and container checks all use this selection.
+Third-party dependencies can have platform-specific wheels. The [Intel companion](intel-companion.md)
+has its own build and verification contract.
+
+To reproduce multiple jobs locally, create one selection and build Core once.
+Run launcher validation on its matching native platform.
 
 ```sh
+python3.14 scripts/ci/selection.py resolve build/ci-selection
+python3.14 scripts/ci/selection.py verify build/ci-selection
+uv build --no-sources --out-dir build/core-dist
 python3.14 scripts/ci/validate.py --checks python \
-  --source-root /path/to/sibling-repositories --output build/check-python
-python3.14 scripts/ci/validate.py --checks launcher \
-  --target aarch64-apple-darwin --source-root /path/to/sibling-repositories \
-  --output build/check-launcher
+  --selection build/ci-selection --core-dist build/core-dist --output build/check-python
+python3.14 scripts/ci/validate.py --checks launcher --target aarch64-apple-darwin \
+  --selection build/ci-selection --core-dist build/core-dist --output build/check-launcher
 ```
 
-Each output directory must be new. `--repository-owner OWNER` uses GitHub instead
-of local Git objects. Validation records the exact dependency pins, environment,
-results and temporary workspace path. Keep historical evidence in CI artifacts
-or ignored local directories.
+Use a new selection destination and a new output directory for each check.
+For a single check the validator can resolve and build its inputs itself.
+To reproduce a published candidate, download its attested
+`dependency-selection.json` and restore the recorded PyPI files by hash.
+
+```sh
+python3.14 scripts/ci/selection.py restore dependency-selection.json build/release-selection
+```
 
 ## Local verification storage
 
@@ -142,14 +158,14 @@ the disposable boundary.
 
 ## Artifacts and consumer checks
 
-Python validation installs the locked workspace without editable packages so
-authoring tests exercise the installed wheel protocol. The local validator runs
-Ruff by default. Hosted validation uses the completed quality gate, then runs
-the full pytest suite, wheel/sdist builds with
-`--no-sources`, strict Twine checks, license verification and fresh wheel
-installation with real dependencies. Skill evaluation inputs must stay outside
-the installed Core wheel; the authoring skill, basic template and licenses remain
-shipped product assets.
+Python validation installs the candidate Core wheel, the selected SDK and
+Cordis wheels, and the third-party development dependencies from `uv.lock`.
+It checks the installed origins, then runs the full pytest suite, strict Twine
+checks, license verification and fresh wheel installation. Authoring tests
+exercise the installed wheel protocol. The local validator runs Ruff by default.
+Hosted validation uses the completed quality gate. The installed Core wheel
+ships the authoring skill, basic template and licenses. Skill evaluation inputs
+stay in the source distribution.
 
 Native validation runs Rust tests on every target. `prepare-launcher.py` creates
 a separate wheelhouse for prepublication application tests. It never puts those
@@ -166,21 +182,30 @@ checks its layout, and writes its release archive, checksums and manifest.
 `check-launcher-wheel.py` installs it through `uv tool install` and `uvx`, compares
 executable hashes, then runs release, skill and retained-plugin acceptance outside
 the checkout. The retained-plugin probe upgrades a Toolframe 0.8.0 application
-with the candidate executable and reuses the original plugin wheel and data.
-Its successful `retained.json` is required when sealing a release bundle.
+with the candidate executable. The published 0.8.0 launcher creates the original
+application and lock. Its host lock supplies the historical SDK wheel and hash
+for the first worker install. Only the upgrade probe makes that wheel available
+alongside the candidate SDK. After enabling, reloading and applying, it checks
+that the live Entry Register backend retains its environment ID, installed SDK
+version, SDK wheel hash and exact `pylock.toml` SHA-256, along with the plugin
+wheel, source and business data. The backend has no dependency on Core.
+Environments that include Core follow the runtime migration rules.
+Sealing a release bundle requires the original and upgraded records in
+`retained.json` to match.
 These probes exercise the empty host, complete template and provider startup,
 llms responses, retained data, plugin reload, warm-cache offline restart and
 missing-cache errors. Browser interactions and independent MCP calls are separate
 acceptance checks.
 
-Before publication those tests use the explicit validation wheelhouse. After
-publication repeat the consumer check without `--wheelhouse` to verify public
-PyPI and companion Release downloads. Passing local wheel tests does not establish
-that remote uploads or index resolution have succeeded.
+Before publication, acceptance uses the explicit candidate wheelhouse. After
+publication, native jobs download the attested executable, verify the published
+Core wheel against the candidate and exercise the same first-party selection
+using its public PyPI files. Intel also exercises the public companion download.
 
 Artifacts include Core's wheel/sdist, four native wheels, four executable archives,
-release manifests/checksums, the Intel companion and JSON/XML diagnostics. Actions
-retains them for 14 days. Binaries are unsigned and are not Apple-notarized.
+release manifests/checksums, the Intel companion and JSON/XML diagnostics.
+Individual build and test artifacts are retained for 14 days. The dependency
+selection and sealed bundle are retained for 30 days. Binaries are unsigned and are not Apple-notarized.
 
 Authoring changes also run `scripts/check-authoring-catalog.py --wheelhouse PATH`
 with matching Core, Web and Dashboard wheels. Metadata-only discovery tests must

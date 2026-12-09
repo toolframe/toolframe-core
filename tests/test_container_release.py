@@ -189,6 +189,7 @@ def test_engine_health_requires_a_successful_scheduled_probe(
     monkeypatch, statuses, error
 ):
     path = Path(__file__).resolve().parents[1] / "scripts/verify-container.py"
+    monkeypatch.syspath_prepend(str(path.parent))
     spec = importlib.util.spec_from_file_location("verify_container", path)
     verifier = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(verifier)
@@ -211,3 +212,80 @@ def test_engine_health_requires_a_successful_scheduled_probe(
     else:
         verifier.wait_healthy("container", timeout=2)
     assert list(observations) == []
+
+
+def test_offline_recreation_uses_only_the_data_volume_and_image_configuration(
+    monkeypatch,
+):
+    path = Path(__file__).resolve().parents[1] / "scripts/verify-container.py"
+    monkeypatch.syspath_prepend(str(path.parent))
+    spec = importlib.util.spec_from_file_location("verify_container", path)
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    commands = []
+    monkeypatch.setattr(verifier, "docker", lambda *args: commands.append(args))
+    install = [
+        "--mount",
+        "type=bind,source=/selection,target=/opt/toolframe-ci-index,readonly",
+        "--env",
+        "UV_INDEX=file:///opt/toolframe-ci-index",
+        "--env",
+        "UV_INDEX_STRATEGY=first-index",
+    ]
+    args = ("image", "linux/arm64", "app", "data")
+    verifier.start_application(*args, offline=False, install=install)
+    verifier.start_application(*args, offline=True, install=install)
+    online, offline = commands
+    assert all(flag in online for flag in install)
+    assert offline == (
+        "run",
+        "-d",
+        "--platform",
+        "linux/arm64",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--name",
+        "app",
+        "-v",
+        "data:/data",
+        "--network",
+        "none",
+        "image",
+        "--offline",
+        "serve",
+        "--host",
+        "0.0.0.0",
+    )
+
+
+def test_ready_container_waits_for_all_configured_workers(monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "scripts/verify-container.py"
+    monkeypatch.syspath_prepend(str(path.parent))
+    spec = importlib.util.spec_from_file_location("verify_container", path)
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+
+    def status(active):
+        return {
+            "ready": True,
+            "plugins": [
+                {"id": "auth", "active": "auth-id"},
+                {"id": "web", "active": active},
+            ],
+        }
+
+    starting, active = status(None), status("web-id")
+    statuses = iter((starting, active))
+
+    def docker(*args, **kwargs):
+        payload = (
+            [{"State": {"Running": True}}] if args[0] == "inspect" else next(statuses)
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload))
+
+    monkeypatch.setattr(verifier, "docker", docker)
+    monkeypatch.setattr(verifier.time, "sleep", lambda _: None)
+    assert verifier.wait_ready("container", {"auth", "web"}) == active
+    assert list(statuses) == []

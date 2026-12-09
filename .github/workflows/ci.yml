@@ -70,7 +70,6 @@ jobs:
     with:
       reuse-stage: ${{ github.ref == 'refs/heads/main' && 'main' || 'none' }}
       rebuild: ${{ inputs.rebuild || false }}
-    secrets: inherit
 
   containers:
     needs: [policy, validate]
@@ -78,6 +77,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      attestations: read
     uses: ./.github/workflows/container.yml
     with:
       release_artifacts: true

@@ -8,12 +8,16 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import tomllib
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
 from xml.etree import ElementTree
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ci.selection import HOST, inputs, package_name, recipe_requirements, verify_files
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = "validated-release"
@@ -50,8 +54,6 @@ def identity():
     return {
         "tree": git("rev-parse", "HEAD^{tree}"),
         "version": version,
-        "dependency_owner": os.environ.get("TOOLFRAME_REPOSITORY_OWNER")
-        or os.environ["GITHUB_REPOSITORY"].split("/")[0],
     }
 
 
@@ -115,8 +117,17 @@ def check_postgres_report(path):
             )
 
 
+def selection_hash(directory):
+    return hashlib.sha256((directory / "selection.json").read_bytes()).hexdigest()
+
+
 def check_layout(directory, version, build_source):
-    expected = {"python-dist", "python-validation", "postgres-validation"}
+    expected = {
+        "python-dist",
+        "python-validation",
+        "postgres-validation",
+        "dependency-selection",
+    }
     expected.update(
         f"launcher-{kind}-{target}"
         for target in TARGETS
@@ -125,16 +136,42 @@ def check_layout(directory, version, build_source):
     actual = {path.name for path in directory.iterdir() if path.name != MANIFEST}
     if actual != expected or any(not (directory / name).is_dir() for name in expected):
         raise ValueError("Incomplete or unexpected validation artifact groups")
+    selection = directory / "dependency-selection"
+    selection_digest = selection_hash(selection)
+    packages = verify_files(selection)["packages"]
+    selected_wheels = {
+        package["wheel"]["filename"]: package["wheel"]["sha256"]
+        for package in packages.values()
+    }
+    _, template, _, _ = inputs()
+    expected_plugins = {
+        plugin: package_name(requirement)
+        for plugin, requirement in recipe_requirements(
+            selection, packages, template, enabled_only=True
+        ).items()
+    }
     core_files = {path.name for path in (directory / "python-dist").iterdir()}
     if core_files != {
         f"toolframe_core-{version}-py3-none-any.whl",
         f"toolframe_core-{version}.tar.gz",
     }:
         raise ValueError("Core distribution set or version does not match")
+    core_wheel = f"toolframe_core-{version}-py3-none-any.whl"
+    core_digest = inventory(directory / "python-dist")[core_wheel]["sha256"]
+    selected_wheels[core_wheel] = core_digest
+    allowed_hashes = {
+        name: package["wheel"]["sha256"] for name, package in packages.items()
+    }
+    allowed_hashes["toolframe-core"] = core_digest
+    active_packages = HOST | {"toolframe-core", *expected_plugins.values()}
     for kind in ("python", "postgres"):
         report = read_json(directory / f"{kind}-validation/validation.json")
         if report.get("passed") is not True or report.get("checks") != kind:
             raise ValueError(f"Missing successful {kind} validation")
+        if report.get("core_sha256") != core_digest:
+            raise ValueError(f"{kind} evidence used another candidate Core wheel")
+        if report.get("selection_sha256") != selection_digest:
+            raise ValueError(f"{kind} evidence used different dependency selection")
         if (
             report.get("core_commit") != build_source["commit"]
             or report.get("core_dirty") is not False
@@ -198,6 +235,41 @@ def check_layout(directory, version, build_source):
             if not (evidence / name).is_file():
                 raise ValueError(f"Missing installed launcher evidence: {target}")
             report = read_json(evidence / name)
+            if name == "acceptance.json":
+                wheels = report.get("wheel_sha256")
+                if (
+                    not isinstance(wheels, dict)
+                    or not selected_wheels.items() <= wheels.items()
+                ):
+                    raise ValueError(
+                        f"Launcher used different dependency wheels: {target}"
+                    )
+                installed = report.get("installed_wheel_sha256")
+                if (
+                    report.get("selection_sha256") != selection_digest
+                    or report.get("installed_plugins") != expected_plugins
+                    or not isinstance(installed, dict)
+                    or not active_packages <= installed.keys()
+                    or not installed.items() <= allowed_hashes.items()
+                ):
+                    raise ValueError(
+                        f"Launcher installed different dependency wheels: {target}"
+                    )
+            if name == "retained.json":
+                original = report.get("original_environment")
+                if (
+                    not isinstance(original, dict)
+                    or original != report.get("retained_environment")
+                    or not isinstance(original.get("sdk_version"), str)
+                    or not original["sdk_version"]
+                    or any(
+                        not re.fullmatch(r"[0-9a-f]{64}", original.get(key, ""))
+                        for key in ("id", "pylock_sha256", "sdk_wheel_sha256")
+                    )
+                ):
+                    raise ValueError(
+                        f"Missing proof of the retained worker environment: {target}"
+                    )
             if report.get("binary_sha256") != manifest["binary_sha256"]:
                 raise ValueError(
                     f"Installed evidence is for another executable: {target}"
@@ -209,10 +281,11 @@ def check_layout(directory, version, build_source):
 def seal(directory, source, current):
     check_layout(directory, current["version"], source)
     manifest = {
-        "schema": 1,
+        "schema": 2,
         "identity": current,
         "producer": source,
         "origins": [],
+        "selection_sha256": selection_hash(directory / "dependency-selection"),
         "files": inventory(directory),
     }
     write_json(directory / MANIFEST, manifest)
@@ -221,14 +294,18 @@ def seal(directory, source, current):
 
 def verify(directory, current):
     manifest = read_json(directory / MANIFEST)
-    if manifest.get("schema") != 1 or manifest.get("identity") != current:
-        raise ValueError("Artifact source tree, version or dependency owner differs")
+    if manifest.get("schema") != 2 or manifest.get("identity") != current:
+        raise ValueError("Artifact schema, source tree or version differs")
     if not isinstance(manifest.get("producer"), dict) or not isinstance(
         manifest.get("origins"), list
     ):
         raise TypeError("Invalid artifact provenance")
     if manifest.get("files") != inventory(directory):
         raise ValueError("Artifact contents do not match their sealed hashes")
+    if manifest.get("selection_sha256") != selection_hash(
+        directory / "dependency-selection"
+    ):
+        raise ValueError("Artifact dependency selection does not match its sealed hash")
     original = (
         manifest["origins"][0]["producer"]
         if manifest["origins"]
@@ -279,6 +356,33 @@ class GitHub:
             digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
         if artifact.get("digest") != digest:
             raise ValueError("GitHub artifact archive digest mismatch")
+
+
+def restore_release_receipt(api, source, output):
+    """A rerun of the same publication must reuse its first dependency selection."""
+    artifacts = api.get(f"actions/runs/{source['run_id']}/artifacts?per_page=100")[
+        "artifacts"
+    ]
+    receipts = [item for item in artifacts if item["name"] == "release-selection"]
+    if not receipts:
+        if any(
+            item["name"] in ("dependency-selection", ARTIFACT) for item in artifacts
+        ):
+            raise ValueError("The original release dependency selection is missing")
+        return False  # The preceding attempt failed before selecting a candidate.
+    if len(receipts) != 1 or receipts[0]["expired"]:
+        raise ValueError("The original release dependency selection is unavailable")
+    with tempfile.TemporaryDirectory(prefix="toolframe-selection-") as temporary:
+        root = Path(temporary)
+        archive = root / "receipt.zip"
+        api.download(receipts[0], archive)
+        files = root / "receipt"
+        unpack(archive, files)
+        if set(files.iterdir()) != {files / "selection.json"}:
+            raise ValueError("Unexpected files in the release dependency selection")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(files / "selection.json", output)
+    return True
 
 
 def trusted_run(run, repository):
@@ -384,13 +488,17 @@ def check_producer(api, manifest, run, pr, current):
         raise ValueError("Artifact was not validated on main")
 
 
-def reuse(api, stage, output, source, current):
+def reuse(api, stage, output, source, current, selection=None, freeze_to=None):
     if stage == "main":
         if source["ref"] != "refs/heads/main" or source["event"] not in (
             "push",
             "workflow_dispatch",
         ):
             raise ValueError("Main promotion requires a main CI run")
+        if selection is None:
+            raise ValueError(
+                "Main promotion requires the current PyPI dependency selection"
+            )
     elif (
         stage != "release"
         or source["ref"] != f"refs/tags/v{current['version']}"
@@ -417,12 +525,21 @@ def reuse(api, stage, output, source, current):
         bundle.mkdir()
         unpack(archive, bundle)
         manifest = verify(bundle, current)
+        if selection is not None and manifest["selection_sha256"] != selection_hash(
+            selection
+        ):
+            print("The selected PyPI artifacts changed; running complete validation")
+            return False
         # A rerun may have started while the artifact was downloading. Do not
         # accept stale success or an artifact belonging to an earlier attempt.
         run = api.get(f"actions/runs/{run['id']}")
         if run["status"] != "completed" or run["conclusion"] != "success":
             raise ValueError("Source validation changed during download")
         check_producer(api, manifest, run, pr, current)
+        if freeze_to is not None:
+            shutil.copytree(bundle / "dependency-selection", freeze_to)
+            print(f"Revalidating the dependency selection from main CI run {run['id']}")
+            return True
         manifest["origins"].append(
             {
                 "producer": manifest["producer"],
@@ -469,7 +586,19 @@ def main():
     resolve = commands.add_parser("resolve")
     resolve.add_argument("--stage", choices=("none", "main", "release"), required=True)
     resolve.add_argument("--output", type=Path, required=True)
+    resolve.add_argument(
+        "--selection",
+        type=Path,
+        help="The independently resolved dependency selection required for main reuse",
+    )
+    resolve.add_argument(
+        "--frozen-selection",
+        type=Path,
+        help="On a fresh release build, retain the dependency selection from verified main CI",
+    )
     resolve.add_argument("--rebuild", action="store_true")
+    receipt = commands.add_parser("restore-release-receipt")
+    receipt.add_argument("--output", type=Path, required=True)
     publish = commands.add_parser("export")
     publish.add_argument("--bundle", type=Path, required=True)
     publish.add_argument("--output", type=Path, required=True)
@@ -479,18 +608,40 @@ def main():
     current, source = identity(), producer()
     if args.command == "seal":
         seal(args.bundle, source, current)
+    elif args.command == "restore-release-receipt":
+        if (
+            source["ref"] != f"refs/tags/v{current['version']}"
+            or source["event"] != "workflow_dispatch"
+        ):
+            raise ValueError(
+                "Release receipt recovery requires the matching manual tag run"
+            )
+        saved = restore_release_receipt(
+            GitHub(source["repository"]), source, args.output
+        )
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            stream.write(f"saved={str(saved).lower()}\n")
     elif args.command == "export":
         export(args.bundle, args.output, args.kind, args.target, current, source)
     else:
         reused = False
-        if args.stage != "none" and not args.rebuild and source["run_attempt"] == 1:
+        fresh = args.rebuild or source["run_attempt"] > 1
+        freeze_to = args.frozen_selection if fresh and args.stage == "release" else None
+        if args.stage != "none" and (
+            not fresh or (freeze_to is not None and not freeze_to.exists())
+        ):
             try:
-                reused = reuse(
-                    GitHub(source["repository"]),
-                    args.stage,
-                    args.output,
-                    source,
-                    current,
+                reused = (
+                    reuse(
+                        GitHub(source["repository"]),
+                        args.stage,
+                        args.output,
+                        source,
+                        current,
+                        args.selection,
+                        freeze_to,
+                    )
+                    and not fresh
                 )
             except (
                 OSError,

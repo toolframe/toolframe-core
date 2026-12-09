@@ -24,7 +24,7 @@ def main():
         raise SystemExit("Install the Core postgres extra before running this check")
     if importlib.util.find_spec("toolframe_sql_postgres") is None:
         raise SystemExit(
-            "Install the pinned PostgreSQL storage provider before running this check"
+            "Install the selected PostgreSQL storage provider before running this check"
         )
     args.junitxml.parent.mkdir(parents=True, exist_ok=True)
     args.junitxml.unlink(missing_ok=True)
