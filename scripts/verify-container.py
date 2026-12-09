@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import time
+import tomllib
 import urllib.error
 import urllib.request
 import uuid
@@ -40,6 +41,43 @@ def wait_healthy(container, timeout=120):
         if time.monotonic() >= deadline:
             raise TimeoutError(f"Docker health check timed out: {health}")
         time.sleep(1)
+
+
+def wait_ready(container, enabled, *, timeout=300):
+    deadline = time.monotonic() + timeout
+    active = set()
+    while time.monotonic() < deadline:
+        running = json.loads(docker("inspect", container).stdout)[0]["State"]["Running"]
+        if not running:
+            raise RuntimeError(
+                docker("logs", container).stdout + docker("logs", container).stderr
+            )
+        result = docker(
+            "exec",
+            container,
+            "toolframe",
+            "--home",
+            "/data",
+            "status",
+            "--json",
+            "--check",
+            check=False,
+        )
+        if result.stdout:
+            status = json.loads(result.stdout)
+            active = set(installed_locks.active_plugins(status.get("plugins", [])))
+            if result.returncode == 0 and active == enabled:
+                return status
+            operations = status.get("operations", [])
+            if operations and operations[0]["status"] in (
+                "failed",
+                "failed_recovered",
+            ):
+                raise RuntimeError(json.dumps(operations[0].get("error")))
+        time.sleep(1)
+    raise TimeoutError(
+        f"Application did not become ready; missing plugins: {sorted(enabled - active)}, unexpected active plugins: {sorted(active - enabled)}"
+    )
 
 
 def start_application(image, platform, container, volume, *, offline, install=()):
@@ -269,40 +307,6 @@ while pathlib.Path(f'/proc/{orphan}').exists():
             docker("exec", container, "/opt/toolframe/python3", "-c", script).stdout
         )
 
-    def wait_ready():
-        deadline = time.monotonic() + 300
-        while time.monotonic() < deadline:
-            running = json.loads(docker("inspect", container).stdout)[0]["State"][
-                "Running"
-            ]
-            if not running:
-                raise RuntimeError(
-                    docker("logs", container).stdout + docker("logs", container).stderr
-                )
-            result = docker(
-                "exec",
-                container,
-                "toolframe",
-                "--home",
-                "/data",
-                "status",
-                "--json",
-                "--check",
-                check=False,
-            )
-            if result.returncode == 0:
-                return json.loads(result.stdout)
-            if result.stdout:
-                status = json.loads(result.stdout)
-                operations = status.get("operations", [])
-                if operations and operations[0]["status"] in (
-                    "failed",
-                    "failed_recovered",
-                ):
-                    raise RuntimeError(json.dumps(operations[0].get("error")))
-            time.sleep(1)
-        raise TimeoutError("Application did not become ready")
-
     def stop(label):
         start = time.monotonic()
         docker("stop", "--time", "40", container, timeout=50)
@@ -334,7 +338,16 @@ while pathlib.Path(f'/proc/{orphan}').exists():
         start_application(
             args.image, args.platform, container, volume, offline=False, install=install
         )
-        state = wait_ready()
+        composition = docker(
+            "exec",
+            container,
+            "/opt/toolframe/python3",
+            "-I",
+            "-c",
+            "from pathlib import Path; print(Path('/data/toolframe.toml').read_text())",
+        )
+        enabled = installed_locks.enabled_plugin_ids(tomllib.loads(composition.stdout))
+        state = wait_ready(container, enabled)
         assert len(state["plugins"]) == (7 if template else 0), state
         if args.dependency_index:
             online_evidence = installed_dependency_evidence(
@@ -425,7 +438,7 @@ while pathlib.Path(f'/proc/{orphan}').exists():
         stop("online")
         # Recreate the container, retaining only /data. No runtime cache volume or network.
         start_application(args.image, args.platform, container, volume, offline=True)
-        restored = wait_ready()
+        restored = wait_ready(container, enabled)
         if args.dependency_index:
             if (
                 installed_dependency_evidence(

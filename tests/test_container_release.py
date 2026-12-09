@@ -258,3 +258,34 @@ def test_offline_recreation_uses_only_the_data_volume_and_image_configuration(
         "--host",
         "0.0.0.0",
     )
+
+
+def test_ready_container_waits_for_all_configured_workers(monkeypatch):
+    path = Path(__file__).resolve().parents[1] / "scripts/verify-container.py"
+    monkeypatch.syspath_prepend(str(path.parent))
+    spec = importlib.util.spec_from_file_location("verify_container", path)
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+
+    def status(active):
+        return {
+            "ready": True,
+            "plugins": [
+                {"id": "auth", "active": "auth-id"},
+                {"id": "web", "active": active},
+            ],
+        }
+
+    starting, active = status(None), status("web-id")
+    statuses = iter((starting, active))
+
+    def docker(*args, **kwargs):
+        payload = (
+            [{"State": {"Running": True}}] if args[0] == "inspect" else next(statuses)
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload))
+
+    monkeypatch.setattr(verifier, "docker", docker)
+    monkeypatch.setattr(verifier.time, "sleep", lambda _: None)
+    assert verifier.wait_ready("container", {"auth", "web"}) == active
+    assert list(statuses) == []

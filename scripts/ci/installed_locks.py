@@ -38,14 +38,23 @@ def lock_wheels(path):
     return packages
 
 
+def enabled_plugin_ids(composition):
+    return {
+        name
+        for name, plugin in composition.get("plugins", {}).items()
+        if plugin.get("enabled", False)
+    }
+
+
+def active_plugins(plugins):
+    return {item["id"]: item for item in plugins if item["active"]}
+
+
 def collect(runtime, home):
     (host,) = (runtime / "core").glob("*/pylock.toml")
     locks = {"host": lock_wheels(host)}
     candidates = {}
-    configured = tomllib.loads((home / "toolframe.toml").read_text()).get("plugins", {})
-    enabled = [
-        name for name, plugin in configured.items() if plugin.get("enabled", False)
-    ]
+    enabled = enabled_plugin_ids(tomllib.loads((home / "toolframe.toml").read_text()))
     stored = (
         json.loads((home / "toolframe.lock").read_text())["plugins"] if enabled else {}
     )
@@ -81,7 +90,7 @@ def verify(index, snapshot, plugins):
     locks, candidates = snapshot["locks"], snapshot["candidates"]
     if not HOST <= locks["host"].keys():
         raise ValueError("Core host lock does not include Core, SDK and Cordis")
-    active = {item["id"]: item for item in plugins if item["active"]}
+    active = active_plugins(plugins)
     if set(candidates) != set(active) or (plugins and not active):
         raise ValueError(
             "Enabled plugins in the application lock differ from the active plugins"

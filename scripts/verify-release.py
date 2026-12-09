@@ -13,6 +13,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
+from functools import partial
 from pathlib import Path
 
 from ci import installed_locks
@@ -23,6 +24,35 @@ def port():
     with socket.socket() as connection:
         connection.bind(("127.0.0.1", 0))
         return connection.getsockname()[1]
+
+
+def wait_for_activation(read_status, enabled, server, log_path, *, timeout=300):
+    deadline = time.monotonic() + timeout
+    active = set()
+    while True:
+        if server.poll() is not None:
+            raise RuntimeError(f"Server exited; see {log_path}")
+        try:
+            status = read_status()
+            active = set(installed_locks.active_plugins(status["plugins"]))
+            if status["application"] == "ready" and active == enabled:
+                return status
+            failed = [
+                op
+                for op in status["operations"]
+                if op["status"] in ("failed", "failed_recovered")
+            ]
+            if failed:
+                raise RuntimeError(json.dumps(failed))
+        except FileNotFoundError, urllib.error.URLError:
+            # First startup may still be creating the local management token.
+            pass
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Application did not finish activating; missing plugins: {sorted(enabled - active)}, "
+                f"unexpected active plugins: {sorted(active - enabled)}; see {log_path}"
+            )
+        time.sleep(0.1)
 
 
 @managed_verification
@@ -156,6 +186,7 @@ def main():
         command(*initialize)
         composition = tomllib.loads((home / "toolframe.toml").read_text())
         identity = composition["application"]["id"]
+        enabled = installed_locks.enabled_plugin_ids(composition)
         if wheels is None:
             assert composition.get("packages", {}).get("find_links", []) == []
         for offline in (False, True):
@@ -176,26 +207,12 @@ def main():
                     stderr=log,
                 )
                 try:
-                    deadline = time.monotonic() + 300
-                    while True:
-                        if server.poll() is not None:
-                            raise RuntimeError(f"Server exited; see {log.name}")
-                        try:
-                            status = request(home, endpoint, "/_toolframe/v1/status")
-                            if status["application"] == "ready":
-                                break
-                            failed = [
-                                op
-                                for op in status["operations"]
-                                if op["status"] in ("failed", "failed_recovered")
-                            ]
-                            if failed:
-                                raise RuntimeError(json.dumps(failed))
-                        except urllib.error.URLError, FileNotFoundError:
-                            pass
-                        if time.monotonic() > deadline:
-                            raise TimeoutError(f"{template} did not become ready")
-                        time.sleep(0.1)
+                    status = wait_for_activation(
+                        partial(request, home, endpoint, "/_toolframe/v1/status"),
+                        enabled,
+                        server,
+                        log.name,
+                    )
                     assert (
                         status["core"] == "ready"
                         and (home / "data/core.sqlite").is_file()
