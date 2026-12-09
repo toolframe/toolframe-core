@@ -34,12 +34,51 @@ fn python_request(os: &str, architecture: &str) -> Result<String> {
     let libc = match os {
         "linux" => "gnu",
         "macos" => "none",
+        "windows" if architecture == "x86_64" => "none",
         _ => bail!("Unsupported operating system: {os}"),
     };
     if !matches!(architecture, "aarch64" | "x86_64") {
         bail!("Unsupported architecture: {architecture}");
     }
     Ok(format!("cpython-3.14.7-{os}-{architecture}-{libc}"))
+}
+
+fn runtime_root() -> Result<PathBuf> {
+    if let Some(root) = env::var_os("TOOLFRAME_RUNTIME_ROOT") {
+        return Ok(PathBuf::from(root));
+    }
+    #[cfg(windows)]
+    {
+        let local = env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
+        Ok(PathBuf::from(local).join("Toolframe"))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(
+            PathBuf::from(env::var_os("HOME").unwrap_or_else(|| ".".into()))
+                .join(".cache/toolframe"),
+        )
+    }
+}
+
+#[cfg(windows)]
+fn handle_console_interrupts() -> Result<()> {
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+    // The child shares our console and handles the first interrupt gracefully.
+    // A registered handler, unlike the ignore flag, is not inherited by Python.
+    unsafe extern "system" fn handler(event: u32) -> i32 {
+        i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+    }
+    if unsafe { SetConsoleCtrlHandler(Some(handler), 1) } == 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(6) {
+            // ERROR_INVALID_HANDLE when launched without a console
+            return Err(error.into());
+        }
+    }
+    Ok(())
 }
 
 fn bootstrap_command(path: &std::path::Path) -> Command {
@@ -91,12 +130,7 @@ async fn main() -> Result<()> {
     if forwarded.is_empty() {
         forwarded.push("serve".into());
     }
-    let root = env::var_os("TOOLFRAME_RUNTIME_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env::var_os("HOME").unwrap_or_else(|| ".".into()))
-                .join(".cache/toolframe")
-        });
+    let root = runtime_root()?;
     fs::create_dir_all(&root)?;
     let mut fingerprint = Sha256::new();
     let python_request = python_request(env::consts::OS, env::consts::ARCH)?;
@@ -123,21 +157,21 @@ async fn main() -> Result<()> {
     let environment = root
         .join("core")
         .join(format!("{:x}", fingerprint.finalize()));
-    let python = environment.join("bin/python");
+    let python = environment.join(if cfg!(windows) {
+        "Scripts/python.exe"
+    } else {
+        "bin/python"
+    });
     // Serialize bootstrap across simultaneous invocations; never mutate a published environment.
     fs::create_dir_all(environment.parent().unwrap())?;
     let lock_path = root.join("bootstrap.lock");
     let lock = fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
         .open(lock_path)?;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            bail!("Cannot lock bootstrap");
-        }
-    }
+    lock.lock().context("Cannot lock bootstrap")?;
     let needs_bootstrap = !environment.join(".ready").exists();
     let resolved = uv::resolve(
         uv_path.as_deref(),
@@ -239,6 +273,8 @@ async fn main() -> Result<()> {
     }
     #[cfg(not(unix))]
     {
+        #[cfg(windows)]
+        handle_console_interrupts()?;
         let status = command.status().await?;
         std::process::exit(status.code().unwrap_or(1));
     }
@@ -260,7 +296,11 @@ mod tests {
                 format!("cpython-3.14.7-macos-{architecture}-none")
             );
         }
-        assert!(python_request("windows", "x86_64").is_err());
+        assert_eq!(
+            python_request("windows", "x86_64").unwrap(),
+            "cpython-3.14.7-windows-x86_64-none"
+        );
+        assert!(python_request("windows", "aarch64").is_err());
         assert!(python_request("linux", "arm").is_err());
     }
 

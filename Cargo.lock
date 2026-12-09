@@ -1190,7 +1190,6 @@ version = "0.8.6"
 dependencies = [
  "anyhow",
  "flate2",
- "libc",
  "reqwest",
  "sha2",
  "tar",
@@ -1198,6 +1197,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
