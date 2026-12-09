@@ -227,7 +227,11 @@ async def test_backend_and_requested_extras_participate_in_backtracking(index):
         ("0.3.9", False, None, False, False),
     ],
 )
-def test_retained_worker_profile(sdk, tracing, checksum, depends_on_core, expected):
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_retained_worker_profile(
+    sdk, tracing, checksum, depends_on_core, expected, platform, monkeypatch
+):
+    monkeypatch.setattr("sys.platform", platform)
     current = {"sdk_version": "0.4.2", "sdk_sha256": None, "tracing": False}
     lock = '[[packages]]\nname = "toolframe-sdk"\n'
     if depends_on_core:
@@ -240,7 +244,9 @@ def test_retained_worker_profile(sdk, tracing, checksum, depends_on_core, expect
         },
         "lock": lock,
     }
-    assert Packages.reusable_environment(saved, current) is expected
+    assert Packages.reusable_environment(saved, current) is (
+        expected and platform != "win32"
+    )
 
 
 def test_retained_cohort_requires_original_sdk_wheel(index, tmp_path):

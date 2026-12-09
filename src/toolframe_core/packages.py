@@ -771,6 +771,7 @@ class Packages:
         return (
             "toolframe-sdk" in names
             and "toolframe-core" not in names
+            and (sys.platform != "win32" or previous >= Version("0.4.3"))
             and previous.release[:2] == active.release[:2]
             and previous.epoch == active.epoch
             and previous < active
