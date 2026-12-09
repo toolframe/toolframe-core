@@ -16,7 +16,9 @@ from verification_workspace import create_workspace, managed_verification
 
 def inventory(directory):
     return {
-        str(path.relative_to(directory)): hashlib.sha256(path.read_bytes()).hexdigest()
+        path.relative_to(directory).as_posix(): hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
         for path in sorted(directory.rglob("*"))
         if path.is_file()
     }
@@ -93,7 +95,9 @@ def main():
         run("--home", authoring, "skill", "install", "--json")["status"] == "unchanged"
     )
     for document in skill.rglob("*.md"):
-        for target in re.findall(r"\]\(([^)]+)\)", document.read_text()):
+        for target in re.findall(
+            r"\]\(([^)]+)\)", document.read_text(encoding="utf-8")
+        ):
             if "://" not in target:
                 resolved = (document.parent / target.split("#")[0]).resolve()
                 assert resolved.is_relative_to(skill.resolve()) and resolved.exists(), (
@@ -101,7 +105,8 @@ def main():
                 )
 
     edited = skill / "references/design.md"
-    edited.write_text("Local design rules\n")
+    edited.write_text("Local design rules\n", encoding="utf-8")
+    customized_bytes = edited.read_bytes()
     conflict = run("--home", authoring, "skill", "install", "--json", expected=5)
     assert conflict["status"] == "preserved" and conflict["confirmation_required"]
     assert edited.read_text() == "Local design rules\n"
@@ -124,13 +129,16 @@ def main():
     approved = run("--home", authoring, "skill", "install", "--overwrite", "--json")
     assert approved["status"] == "updated"
     with zipfile.ZipFile(approved["backup"]) as backup:
-        assert backup.read("references/design.md") == b"Local design rules\n"
+        assert backup.read("references/design.md") == customized_bytes
     assert inventory(skill) == shipped
 
     # Model an older, untouched release using a valid installation receipt.
     document = skill / "SKILL.md"
     document.write_text(
-        document.read_text().replace(f'version: "{version}"', 'version: "0.0.9"')
+        document.read_text(encoding="utf-8").replace(
+            f'version: "{version}"', 'version: "0.0.9"'
+        ),
+        encoding="utf-8",
     )
     edited.write_text("Earlier release guidance\n")
     # Older binaries also installed evaluation fixtures and tracked them.
