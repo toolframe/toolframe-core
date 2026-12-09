@@ -12,7 +12,6 @@ import os
 import platform
 import re
 import shutil
-import signal
 import sys
 import tempfile
 import tomllib
@@ -39,6 +38,7 @@ from toolframe_sdk.tracing import tracing_requested
 
 from . import __version__ as CORE_VERSION
 from ._paths import VENV_PYTHON, relocate_lock
+from ._platform import processes
 from .config import atomic_write
 from .process import WorkerProcess, child_environment
 
@@ -63,13 +63,12 @@ IGNORED = {
 
 async def command(*arguments, cwd=None, timeout=300):
     """No shell, bounded diagnostics, and owned child process group on cancellation."""
-    process = await asyncio.create_subprocess_exec(
+    process = await processes.spawn(
         *map(str, arguments),
         cwd=cwd,
         env=child_environment(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,
     )
     tail = bytearray()
 
@@ -83,17 +82,11 @@ async def command(*arguments, cwd=None, timeout=300):
         async with asyncio.timeout(timeout):
             result = await consume()
     except BaseException:
-        if process.returncode is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                await asyncio.wait_for(process.wait(), 3)
-            except TimeoutError:
-                os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+        await processes.stop_group(process.pid)
+        await process.wait()
         raise
+    finally:
+        processes.release_group(process.pid)
     output = tail.decode(errors="replace")
     if result:
         raise PluginError(

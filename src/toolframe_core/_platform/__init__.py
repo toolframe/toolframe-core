@@ -4,7 +4,9 @@ import os
 
 if os.name == "nt":
     from . import windows_files as files
+    from . import windows_processes as processes
 else:
     from . import unix_files as files
+    from . import unix_processes as processes
 
-__all__ = ["files"]
+__all__ = ["files", "processes"]

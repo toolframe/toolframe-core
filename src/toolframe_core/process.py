@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
-import signal
 from collections import deque
 
 from toolframe_sdk import MAX_FRAME_BYTES, PluginError
 from toolframe_sdk.rpc import RpcPeer
+
+from ._platform import processes
+
+group_exists = processes.group_exists
+stop_group = processes.stop_group
+process_inventory = processes.process_inventory
 
 
 def child_environment():
@@ -80,7 +84,7 @@ class WorkerProcess:
                     (trace_attributes or {}).get("service.name", "toolframe.worker")
                 )
             )
-        process = await asyncio.create_subprocess_exec(
+        process = await processes.spawn(
             str(python),
             "-I",
             "-u",
@@ -95,7 +99,6 @@ class WorkerProcess:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=MAX_FRAME_BYTES,
-            start_new_session=True,
         )
         return cls(
             process,
@@ -200,43 +203,3 @@ class WorkerProcess:
         await asyncio.wait_for(
             asyncio.gather(self.reader_task, self.log_task, return_exceptions=True), 5
         )
-
-
-def group_exists(pid):
-    try:
-        os.killpg(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # EPERM does not prove absence. Darwin can also return it while the
-        # group's last descendants are zombies awaiting collection.
-        return True
-
-
-async def stop_group(pid):
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        if group_exists(pid):
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pid, sig)
-            deadline = asyncio.get_running_loop().time() + 2
-            while group_exists(pid) and asyncio.get_running_loop().time() < deadline:
-                await asyncio.sleep(0.05)
-    if group_exists(pid):
-        raise PluginError(
-            "cleanup_failed",
-            "Process group did not exit after forced stop",
-            {"pgid": pid},
-        )
-
-
-async def process_inventory():
-    process = await asyncio.create_subprocess_exec(
-        "ps", "-axo", "pid=,pgid=,command=", stdout=asyncio.subprocess.PIPE
-    )
-    output, _ = await process.communicate()
-    return {
-        int(parts[0]): {"pgid": int(parts[1]), "command": parts[2]}
-        for line in output.decode().splitlines()
-        if len(parts := line.split(None, 2)) == 3
-    }

@@ -14,7 +14,6 @@ import platform
 import re
 import sqlite3
 import stat
-import subprocess
 import tomllib
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -30,6 +29,7 @@ from toolframe_sdk import PluginError
 
 from ._paths import VENV_PYTHON, expand_url
 from ._platform import files as platform_files
+from ._platform import processes
 from .config import Composition, ConfigFile, HostLock, validate_plugin_id
 from .state import StateSettings
 
@@ -204,36 +204,11 @@ def _database(home, relative):
 
 def _processes():
     try:
-        result = subprocess.run(
-            ["/bin/ps", "-axo", "pid=,pgid=,command="],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        rows = []
-        seen = set()
-        if result.returncode:
-            _fail("maintenance_ownership_unproven", "Process inventory failed")
-        for line in result.stdout.splitlines():
-            parts = line.split(None, 2)
-            if len(parts) != 3 or not all(part.isdigit() for part in parts[:2]):
-                _fail(
-                    "maintenance_ownership_unproven", "Process inventory is incomplete"
-                )
-            pid, pgid = map(int, parts[:2])
-            # Linux kernel threads can have PGID 0; retain their commands too.
-            if pid < 1 or pgid < 0 or pid in seen:
-                _fail("maintenance_ownership_unproven", "Process inventory is invalid")
-            seen.add(pid)
-            rows.append(parts[2])
-        if not rows:
-            _fail("maintenance_ownership_unproven", "Process inventory is unavailable")
-        return rows
-    except OSError, subprocess.SubprocessError, UnicodeError:
-        _fail(
+        return processes.maintenance_commands()
+    except OSError as error:
+        raise PluginError(
             "maintenance_ownership_unproven", "Cannot verify worker process ownership"
-        )
+        ) from error
 
 
 def _ownership(metadata, plugins, composition):

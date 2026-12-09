@@ -1,4 +1,7 @@
+import asyncio
+import os
 import signal
+import sys
 
 import pytest
 from toolframe_sdk import PluginError
@@ -28,6 +31,7 @@ def test_build_and_preflight_exclude_all_telemetry_configuration(monkeypatch):
     assert not any(key.startswith("OTEL_") for key in environment)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group signals")
 @pytest.mark.parametrize("disappears", [True, False])
 async def test_force_stop_requires_absence_after_permission_error(
     monkeypatch, disappears
@@ -58,3 +62,29 @@ async def test_force_stop_requires_absence_after_permission_error(
         assert failure.value.code == "cleanup_failed"
         assert signals == [signal.SIGTERM, signal.SIGKILL]
         assert group_exists(12345)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows kernel jobs")
+async def test_stop_owned_job_with_grandchild():
+    import psutil
+
+    from toolframe_core._platform import processes
+
+    child_code = "import time; time.sleep(60)"
+    command = (
+        "import subprocess,sys,time; "
+        f"child=subprocess.Popen([sys.executable,'-c',{child_code!r}]); "
+        "print(child.pid,flush=True); time.sleep(60)"
+    )
+    proc = await processes.spawn(
+        sys.executable, "-c", command, stdout=asyncio.subprocess.PIPE
+    )
+    try:
+        child = int(await asyncio.wait_for(proc.stdout.readline(), timeout=15))
+        assert group_exists(proc.pid)
+        assert proc.pid in await processes.process_inventory()
+    finally:
+        await stop_group(proc.pid)
+        await proc.wait()
+    assert not group_exists(proc.pid)
+    assert not psutil.pid_exists(child)

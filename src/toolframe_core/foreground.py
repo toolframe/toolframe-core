@@ -57,7 +57,7 @@ class ForegroundServer(uvicorn.Server):
         if not self.should_exit:
             # Avoid writing to a buffered stream from inside its signal handler.
             asyncio.get_running_loop().call_soon_threadsafe(self._stopping, sig)
-            if sig == signal.SIGINT:
+            if sig in (signal.SIGINT, getattr(signal, "SIGBREAK", None)):
                 # The first interrupt is a successful stop. Let Uvicorn handle
                 # repeated interrupts and replay other signals to their owners.
                 self.should_exit = True

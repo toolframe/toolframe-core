@@ -375,7 +375,7 @@ def test_stale_or_malformed_owners_never_admitted_from_missing_pid(home, owners)
 def test_spawn_before_journal_worker_is_refused(home, monkeypatch, pgid):
     command = f"python -m toolframe_sdk.worker --host-token {RUN}/notes/{'b' * 32}"
     monkeypatch.setattr(
-        "toolframe_core.maintenance.subprocess.run",
+        "toolframe_core._platform.unix_processes.subprocess.run",
         lambda *args, **kwargs: subprocess.CompletedProcess(
             args,
             0,
@@ -392,7 +392,7 @@ def test_kernel_zero_process_group_is_preserved_and_allows_stopped_inventory(
     commands = ["[kthreadd]", "[kworker/R-rcu_gp]", "python other-application.py"]
     output = f"2 0 {commands[0]}\n4 0 {commands[1]}\n201 201 {commands[2]}\n"
     monkeypatch.setattr(
-        "toolframe_core.maintenance.subprocess.run",
+        "toolframe_core._platform.unix_processes.subprocess.run",
         lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, output),
     )
     assert maintenance._processes() == commands
@@ -418,7 +418,7 @@ def test_kernel_zero_process_group_is_preserved_and_allows_stopped_inventory(
 )
 def test_process_inventory_uncertainty_is_refused(home, monkeypatch, output):
     monkeypatch.setattr(
-        "toolframe_core.maintenance.subprocess.run",
+        "toolframe_core._platform.unix_processes.subprocess.run",
         lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, output),
     )
     expect_failure(home, "maintenance_ownership_unproven")
@@ -428,7 +428,9 @@ def test_failed_process_probe_is_refused(home, monkeypatch):
     def unavailable(*args, **kwargs):
         raise subprocess.CalledProcessError(1, "ps", stderr=SECRET)
 
-    monkeypatch.setattr("toolframe_core.maintenance.subprocess.run", unavailable)
+    monkeypatch.setattr(
+        "toolframe_core._platform.unix_processes.subprocess.run", unavailable
+    )
     expect_failure(home, "maintenance_ownership_unproven")
 
 
@@ -444,7 +446,9 @@ def test_unreadable_process_probe_is_refused(home, monkeypatch, failure):
     def unavailable(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr("toolframe_core.maintenance.subprocess.run", unavailable)
+    monkeypatch.setattr(
+        "toolframe_core._platform.unix_processes.subprocess.run", unavailable
+    )
     expect_failure(home, "maintenance_ownership_unproven")
 
 
