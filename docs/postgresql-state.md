@@ -15,7 +15,7 @@ business databases. Do not provision Core tables in a business-provider database
 Install the coordinated Core release with its optional driver:
 
 ```sh
-pip install 'toolframe-core[postgres]==0.8.5'
+pip install 'toolframe-core[postgres]==0.8.6'
 toolframe-core --home ./app init
 ```
 

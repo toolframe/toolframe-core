@@ -30,7 +30,7 @@ COPY --from=uv-builder /src/uv/LICENSE-APACHE /src/uv/LICENSE-MIT /licenses/
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
-ARG TOOLFRAME_VERSION=0.8.5
+ARG TOOLFRAME_VERSION=0.8.6
 ARG TOOLFRAME_REVISION
 LABEL org.opencontainers.image.source="https://github.com/toolframe/toolframe-core" \
       org.opencontainers.image.title="Toolframe" \
@@ -109,7 +109,7 @@ RUN apt-get update \
     && dpkg-query --control-show libssl3t64 md5sums > libssl3t64.md5sums
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS distroless
-ARG TOOLFRAME_VERSION=0.8.5
+ARG TOOLFRAME_VERSION=0.8.6
 ARG TOOLFRAME_REVISION
 LABEL org.opencontainers.image.source="https://github.com/toolframe/toolframe-core" \
       org.opencontainers.image.title="Toolframe (Distroless)" \

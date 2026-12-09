@@ -23,10 +23,10 @@ fn tracing_requested(value: Option<&str>) -> Result<bool> {
 
 fn core_requirement(postgres: bool, tracing: bool) -> &'static str {
     match (postgres, tracing) {
-        (true, true) => "toolframe-core[postgres,tracing]==0.8.5",
-        (true, false) => "toolframe-core[postgres]==0.8.5",
-        (false, true) => "toolframe-core[tracing]==0.8.5",
-        (false, false) => "toolframe-core==0.8.5",
+        (true, true) => "toolframe-core[postgres,tracing]==0.8.6",
+        (true, false) => "toolframe-core[postgres]==0.8.6",
+        (false, true) => "toolframe-core[tracing]==0.8.6",
+        (false, false) => "toolframe-core==0.8.6",
     }
 }
 
@@ -277,18 +277,18 @@ mod tests {
 
     #[test]
     fn runtime_profiles_select_only_the_requested_extras() {
-        assert_eq!(core_requirement(false, false), "toolframe-core==0.8.5");
+        assert_eq!(core_requirement(false, false), "toolframe-core==0.8.6");
         assert_eq!(
             core_requirement(false, true),
-            "toolframe-core[tracing]==0.8.5"
+            "toolframe-core[tracing]==0.8.6"
         );
         assert_eq!(
             core_requirement(true, false),
-            "toolframe-core[postgres]==0.8.5"
+            "toolframe-core[postgres]==0.8.6"
         );
         assert_eq!(
             core_requirement(true, true),
-            "toolframe-core[postgres,tracing]==0.8.5"
+            "toolframe-core[postgres,tracing]==0.8.6"
         );
     }
 }

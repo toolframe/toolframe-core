@@ -11,9 +11,9 @@ Use a Core 0.8 executable or `toolframe-core` Python entry point. Install the CL
 and select the published Web authoring package explicitly:
 
 ```sh
-uv tool install toolframe==0.8.5
+uv tool install toolframe==0.8.6
 toolframe --home ./notes-app init
-toolframe --home ./notes-app plugin new notes --from pypi:toolframe-web==0.1.0 --template toolframe-web/notes
+toolframe --home ./notes-app plugin new notes --from pypi:toolframe-web==0.1.1 --template toolframe-web/notes
 toolframe --home ./notes-app web prepare ./notes-app/plugins/notes
 ```
 
@@ -34,7 +34,7 @@ source = "pypi:toolframe-sql-sqlite==0.4.1"
 enabled = true
 
 [plugins.web]
-source = "pypi:toolframe-web==0.1.0"
+source = "pypi:toolframe-web==0.1.1"
 enabled = true
 
 [plugins.notes]

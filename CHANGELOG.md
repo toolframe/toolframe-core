@@ -2,6 +2,27 @@
 
 For installation and platform support, see the [README](README.md).
 
+## v0.8.6 — 2026-12-09
+
+### Added
+
+- Configure stderr and rotating file logs independently, with text or JSON Lines
+  output and optional DEBUG records from plugin workers. See [service logging](docs/logging.md).
+
+### Changed
+
+- Foreground startup shows the local URL and enabled plugins. A single Ctrl+C
+  drains workers and exits with status 0 after a clean shutdown.
+
+### Upgrade notes
+
+- Upgrade the launcher and Core to 0.8.6 together. Core requires SDK 0.4.2.
+  Existing worker environments need SDK 0.4.2 to forward local DEBUG records.
+- Applications that pin plugin versions need Dashboard Auth 0.2.2, Streamlit
+  Dashboard 0.5.2 or Web 0.1.1 at minimum for the plugins they use with this SDK.
+
+[Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.8.5...v0.8.6)
+
 ## v0.8.5 — 2026-12-06
 
 ### Changed
