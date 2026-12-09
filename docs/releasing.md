@@ -8,7 +8,7 @@ contains no Python wheels; it resolves Core and selected plugins from PyPI.
 
 ## Coordinated release
 
-Core 0.8.6 requires SDK 0.4.2 and Cordis 0.2.2. The Entry Register recipe
+Core 0.8.7 requires SDK 0.4.3 and Cordis 0.2.2. The Entry Register recipe
 selects a compatible stable release in the range `>=0.4.2,<0.5` and freezes
 plugin versions before first serve. See [application recipes](application-templates.md).
 
@@ -25,7 +25,7 @@ the application and test plugin ranges. The candidate's dependency manifest reco
 the versions and hashes actually tested for that release.
 See [published dependency selection](ci.md#published-dependency-selection).
 
-Publish `toolframe-core==0.8.6` and `toolframe==0.8.6` together through Core's
+Publish `toolframe-core==0.8.7` and `toolframe==0.8.7` together through Core's
 workflow after the dependency combination is available. Core and launcher versions
 must match. The launcher resolves the package versions selected by the template;
 its native wheel does not bundle Python distributions.
@@ -55,7 +55,7 @@ Environment reviewers and release-tag protections can restrict who releases.
 ## Validate and publish
 
 `ci.yml` validates Core's wheel/sdist, real PostgreSQL integration and native
-launcher wheels on four platforms. Publication is manual: select tag `v0.8.6`
+launcher wheels on five platforms. Publication is manual: select tag `v0.8.7`
 for `publish.yml` to publish to PyPI.
 The tag must match both Python and Cargo versions. Branches and mismatched tags
 fail before validation.
@@ -75,10 +75,10 @@ checks with the same selection. If no eligible main bundle is available, the tag
 run resolves and freezes a new selection, builds the Core candidate once and
 validates it on every target. The resulting `validated-release` bundle belongs
 to this publication run. Each upload job verifies it again and
-stages exactly one Core wheel and sdist, or all four native wheels. See the
+stages exactly one Core wheel and sdist, or all five native wheels. See the
 [artifact contract](artifacts.md) for the PR → main → release promotion rules.
-After both PyPI uploads succeed, the workflow publishes four executable
-archives, their manifests and checksums, the Intel macOS cryptography wheel,
+After both PyPI uploads succeed, the workflow publishes five executable
+archives, the standalone Windows x64 `toolframe.exe`, their manifests and checksums, the Intel macOS cryptography wheel,
 and `dependency-selection.json` to the GitHub Release.
 The companion reuses the verified bytes from the fixed Toolframe Release asset
 in the [Intel companion manifest](intel-companion.md). Publication does not
@@ -96,7 +96,7 @@ wheel, checksum files and PyPI Core wheel with `actions/attest`. The attestation
 identifies `publish.yml` and the release tag commit. The validated bundle
 retains the original build provenance when CI artifacts were promoted.
 
-After upload, four native runner jobs download their platform's public assets
+After upload, five native runner jobs download their platform's public assets
 from that exact Release. Each job compares every downloaded SHA-256 with this
 publication run's sealed bundle, including the public aggregate checksum file
 and dependency selection manifest.
@@ -118,7 +118,7 @@ runner details, hashes and acceptance reports. A failed public verification
 leaves the already published Python packages and Release available for inspection;
 it blocks container publication and requires investigation before recovery.
 
-After all four public native archive checks succeed, `publish-containers` calls the
+After all five public native archive checks succeed, `publish-containers` calls the
 [container workflow](container.md#publish-to-github-container-registry). It builds
 and verifies Debian and Distroless images on native Linux ARM64 and x86-64 using
 the validated executable artifacts from the same run, then publishes their GHCR
@@ -141,9 +141,9 @@ repair release assets. Complete the public download verification and native
 acceptance checks before publishing containers.
 
 The CLI binaries are unsigned and not Apple-notarized. macOS 12+, Linux glibc
-2.28+, both CPU architectures, physical hardware and any emulation used for
-checks must be identified in release evidence. Windows and musl Linux are not
-included.
+2.28+, and Windows x64 are the native targets. Record the OS, CPU architecture
+and any emulation used for each check. Windows uses a same-release retained-app
+restart as its baseline until an earlier Windows release is available.
 
 ## Verify public installations
 
@@ -151,7 +151,7 @@ Prepublication acceptance supplies matching local wheels explicitly. After all
 uploads, run in a fresh environment:
 
 ```sh
-uv tool install toolframe==0.8.6
+uv tool install toolframe==0.8.7
 toolframe --version
 toolframe --home ./release-check init --template entry-register
 toolframe --home ./release-check serve
@@ -159,7 +159,7 @@ toolframe --home ./release-check serve
 toolframe --home ./release-check open
 ```
 
-Repeat with `uvx --from toolframe==0.8.6 toolframe ...` and with the downloaded
+Repeat with `uvx --from toolframe==0.8.7 toolframe ...` and with the downloaded
 native archive. Compare the archive SHA-256 with `SHA256SUMS`. The automated
 consumer probe can be repeated without a test wheelhouse:
 

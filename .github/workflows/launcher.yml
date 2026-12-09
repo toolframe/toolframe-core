@@ -11,10 +11,16 @@ jobs:
     name: Launcher (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
         include:
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            manylinux: 'off'
           - runner: macos-15
             target: aarch64-apple-darwin
             manylinux: 'off'
@@ -87,6 +93,7 @@ jobs:
         with:
           name: launcher-release-${{ matrix.target }}
           path: |
+            build/launcher-dist/release/*.exe
             build/launcher-dist/release/*.tar.gz
             build/launcher-dist/release/*.whl
             build/launcher-dist/release/*.json

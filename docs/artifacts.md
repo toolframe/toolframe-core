@@ -1,8 +1,8 @@
 # Validated build artifacts
 
 Core CI produces one `validated-release` Actions artifact. It contains the
-candidate Core wheel and sdist, four native launcher wheels and executable
-archives, the Intel companion, the selected PyPI wheels and sdists, and the
+candidate Core wheel and sdist, five native launcher wheels and executable
+archives, the standalone Windows x64 `toolframe.exe`, the Intel companion, the selected PyPI wheels and sdists, and the
 manifests, checksums and test reports for those files.
 
 ## Promotion rules

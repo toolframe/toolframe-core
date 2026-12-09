@@ -240,6 +240,28 @@ class PublicNativeDownloadsTests(unittest.TestCase):
             verify.stage_binary(self.archive, manifest, self.root / "bin")
         self.assertFalse((self.root / "bin").exists())
 
+    def test_windows_raw_download_matches_archive_before_execution(self):
+        self.manifest["target"] = "x86_64-pc-windows-msvc"
+        raw = self.archive.parent / "toolframe.exe"
+        raw.write_bytes(BINARY)
+        with tarfile.open(self.archive, "w:gz") as bundle:
+            for name, content in (
+                ("toolframe.exe", BINARY),
+                ("LICENSE", b"L"),
+                ("NOTICE", b"N"),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                bundle.addfile(info, io.BytesIO(content))
+        executable = verify.stage_binary(
+            self.archive, self.manifest, self.root / "valid"
+        )
+        self.assertEqual(executable.name, raw.name)
+        self.assertEqual(executable.read_bytes(), BINARY)
+        raw.write_bytes(b"other executable")
+        with self.assertRaisesRegex(ValueError, "differs from the archive"):
+            verify.stage_binary(self.archive, self.manifest, self.root / "invalid")
+
     def test_rejects_wrong_runner_platform(self):
         with (
             patch.object(verify.platform, "system", return_value="Darwin"),

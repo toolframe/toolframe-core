@@ -149,6 +149,9 @@ def bundle(tmp_path):
         write(release / archive, target.encode())
         companions = []
         sums = f"{digest(target.encode())}  {archive}\n"
+        if tag == "win_amd64":
+            write(release / "toolframe.exe", target.encode())
+            sums += f"{digest(target.encode())}  toolframe.exe\n"
         if target == "x86_64-apple-darwin":
             filename = "cryptography-1.0-cp314-abi3-macosx_12_0_x86_64.whl"
             write(release / filename, b"companion wheel")
@@ -287,7 +290,7 @@ def test_pr_main_release_preserves_every_tested_byte(bundle, tmp_path):
     published = artifacts.verify(release, IDENTITY)
     assert published["files"] == original["files"]
     assert [item["producer"]["run_id"] for item in published["origins"]] == [101, 102]
-    for kind, count in (("core", 2), ("wheel", 4), ("release", 13)):
+    for kind, count in (("core", 2), ("wheel", 5), ("release", 17)):
         output = tmp_path / f"export-{kind}"
         artifacts.export(release, output, kind, None, IDENTITY, RELEASE_SOURCE)
         assert len(list(output.iterdir())) == count

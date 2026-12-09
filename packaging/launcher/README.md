@@ -34,9 +34,10 @@ network access. No Python wheels are embedded: Core, SDK and plugins come from
 PyPI. Intel macOS also downloads a separately published cryptography wheel from
 the matching GitHub Release and verifies the SHA-256 pinned into the executable.
 
-Wheels target macOS 12 or newer on Apple Silicon and Intel, and Linux with glibc
-2.28 or newer on ARM64 and x86-64. Windows and musl Linux are outside this release's
-supported platforms. Plugins execute trusted Python code; process isolation does
+Wheels target Windows x64, macOS 12+ on Apple Silicon and Intel, and Linux
+with glibc 2.28+ on ARM64 and x86-64. Windows users can run `uvx toolframe`
+in an initialized application directory or download `toolframe.exe` from
+the matching GitHub Release. Plugins execute trusted Python code; process isolation does
 not make untrusted packages safe to run.
 
 For plugin installation, authentication, backups and source development, see the

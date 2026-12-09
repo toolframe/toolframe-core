@@ -94,7 +94,7 @@ jobs:
         with:
           name: validated-release
           path: build/candidate/
-      - name: Verify and stage all four exact native wheels
+      - name: Verify and stage all exact native wheels
         run: python scripts/ci/artifacts.py export --bundle build/candidate --kind wheel --output dist
       - name: Publish the launcher using its Trusted Publisher
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
@@ -141,17 +141,20 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           cat > release-notes.txt <<'EOF'
-          Install the native CLI with `uv tool install toolframe`, or download the matching archive below and place `toolframe` on PATH. The wheel and archive contain the same executable.
+          Run `uvx toolframe` or download the native launcher below. On Windows x64, download `toolframe.exe`. The wheel and standalone download contain the same executable.
 
-          Supported platforms: macOS 12+ (Apple Silicon and Intel), and Linux glibc 2.28+ (ARM64 and x86-64). First use prepares Python and public dependencies with uv. Windows and musl Linux are not included.
+          Supported platforms: macOS 12+ (Apple Silicon and Intel), Linux glibc 2.28+ (ARM64 and x86-64), and Windows x64. First use prepares Python and public dependencies with uv.
 
           Start an application with `toolframe --home ./my-app init --template entry-register`, then `toolframe --home ./my-app serve`. Run `toolframe --home ./my-app open` in another terminal for the local sign-in link.
           EOF
           gh release create "$RELEASE_TAG" --verify-tag --title "Toolframe $RELEASE_TAG" \
-            --notes-file release-notes.txt releases/*.tar.gz releases/SHA256SUMS \
+            --notes-file release-notes.txt releases/*.tar.gz releases/toolframe.exe releases/SHA256SUMS \
             releases/SHA256SUMS-*.txt releases/manifest-*.json releases/*.whl releases/dependency-selection.json
 
   verify-release-downloads:
+    defaults:
+      run:
+        shell: bash
     name: Public native archive (${{ matrix.target }})
     needs: release-binaries
     runs-on: ${{ matrix.runner }}
@@ -164,6 +167,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
           - runner: macos-15
             target: aarch64-apple-darwin
           - runner: macos-15-intel
@@ -205,12 +210,14 @@ jobs:
           index=$(python scripts/ci/selection_index.py build/candidate/dependency-selection \
             build/public-index --public --published-core-wheel build/candidate/python-dist/*.whl)
           export UV_INDEX="$index"
+          binary=build/public-native/bin/toolframe
+          if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
           python scripts/verify-release.py \
-            --binary build/public-native/bin/toolframe --index build/public-index \
+            --binary "$binary" --index build/public-index \
             --architecture "$(python -c 'import platform; print(platform.machine())')" \
             --output build/public-native/acceptance.json
           python scripts/verify-skill.py \
-            --binary build/public-native/bin/toolframe \
+            --binary "$binary" \
             --output build/public-native/skill.json
       - name: Retain public download verification and acceptance evidence
         if: always()

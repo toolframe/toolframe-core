@@ -16,6 +16,7 @@ import urllib.request
 from functools import partial
 from pathlib import Path
 
+import native_console
 from ci import installed_locks
 from verification_workspace import create_workspace, managed_verification
 
@@ -81,7 +82,7 @@ def main():
         f"toolframe-release-{args.architecture.replace('_', '-')}-",
         evidence=args.output,
     )
-    binary = root / "toolframe"
+    binary = root / ("toolframe" + original.suffix)
     shutil.copy2(original, binary)
     environment = {**os.environ, "TOOLFRAME_RUNTIME_ROOT": str(root / "runtime")}
     for name in (
@@ -198,7 +199,7 @@ def main():
             # Restart exactly from the selected app home, without a wrapper.
             endpoint = f"http://127.0.0.1:{listen}"
             with (root / f"{template}-{offline}.log").open("w") as log:
-                server = subprocess.Popen(
+                server = native_console.start(
                     arguments,
                     env=server_env,
                     cwd=home,
@@ -225,7 +226,10 @@ def main():
                         ]["id"]
                         == identity
                     )
-                    interpreters = list((root / "runtime/core").glob("*/bin/python"))
+                    layout = (
+                        "*/Scripts/python.exe" if os.name == "nt" else "*/bin/python"
+                    )
+                    interpreters = list((root / "runtime/core").glob(layout))
                     assert len(interpreters) == 1, interpreters
                     inspection = subprocess.run(
                         [
@@ -376,7 +380,7 @@ def main():
                         flush=True,
                     )
                 finally:
-                    server.send_signal(signal.SIGTERM)
+                    native_console.stop(server)
                     server.wait(timeout=40)
                     assert (
                         server.returncode in (0, -signal.SIGTERM)

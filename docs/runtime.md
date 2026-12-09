@@ -11,7 +11,7 @@ The launcher selects an executable in this order:
 1. `--uv-path PATH`, or `TOOLFRAME_UV` when the flag is absent.
 2. The first compatible executable named `uv` on `PATH`.
 3. The verified private copy under `$TOOLFRAME_RUNTIME_ROOT/uv/`, defaulting to
-   `$HOME/.cache/toolframe/uv/`.
+   `$HOME/.cache/toolframe/uv/` on Unix and `%LOCALAPPDATA%\Toolframe\uv` on Windows.
 4. A download of the target-specific release in `uv-release-manifest.txt`.
 
 For example:

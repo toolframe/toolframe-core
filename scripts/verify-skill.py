@@ -31,7 +31,7 @@ def main():
     args = parser.parse_args()
     original = args.binary.resolve()
     root = create_workspace("toolframe-skill-", evidence=args.output)
-    binary = root / "toolframe"
+    binary = root / ("toolframe" + original.suffix)
     shutil.copy2(original, binary)
     environment = {**os.environ, "TOOLFRAME_RUNTIME_ROOT": str(root / "runtime")}
     environment.pop("TOOLFRAME_WHEELHOUSE", None)
@@ -79,9 +79,10 @@ def main():
     assert set(json.loads(receipt.read_text())["files"]) == set(shipped) - {
         receipt.name
     }
+    lib = "*/Lib" if os.name == "nt" else "*/lib/python*"
     installed_skills = list(
         (root / "runtime/core").glob(
-            "*/lib/python*/site-packages/toolframe_core/bundled_skills/toolframe-plugin-design"
+            f"{lib}/site-packages/toolframe_core/bundled_skills/toolframe-plugin-design"
         )
     )
     assert len(installed_skills) == 1

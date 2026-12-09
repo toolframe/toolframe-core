@@ -39,8 +39,16 @@ Without a persistent CLI installation, use `uvx toolframe` from the same directo
 See [application home and restart](docs/operations.md#application-home-and-restart)
 for other locations and startup diagnostics.
 
-**Requirements:** macOS 12+ or Linux glibc 2.28+, on ARM64 or x86-64.
-First run downloads Python and packages. Windows and musl Linux are unsupported.
+On Windows x64, download `toolframe.exe` from the [GitHub Release](https://github.com/toolframe/toolframe-core/releases/latest), then run it in PowerShell:
+
+```powershell
+.\toolframe.exe --home .\my-app init --template entry-register
+.\toolframe.exe --home .\my-app serve
+```
+
+With uv installed, `uvx toolframe` starts the same service from an initialized app directory.
+The launcher prepares Python and packages on first use. Native builds run on Windows x64,
+macOS 12+ (ARM64 and x86-64), and Linux glibc 2.28+ (ARM64 and x86-64).
 See [runtime setup](docs/runtime.md) for offline use and other installation details.
 
 **Access:** Dashboard business access and MCP start public; llms documents remain

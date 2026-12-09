@@ -19,6 +19,8 @@ TARGETS = (
     "x86_64-apple-darwin",
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-pc-windows-gnullvm",
 )
 
 
@@ -112,12 +114,13 @@ def finish(args):
         raise ValueError("Expected one native launcher wheel for this platform")
     release = output / "release"
     release.mkdir(parents=True, exist_ok=False)
-    binary = release / "toolframe"
+    windows = "-pc-windows-" in args.target
+    binary = release / ("toolframe.exe" if windows else "toolframe")
     with zipfile.ZipFile(wheels[0]) as wheel:
         scripts = [
             n for n in wheel.namelist() if ".data/scripts/" in n and not n.endswith("/")
         ]
-        if len(scripts) != 1 or not scripts[0].endswith("/toolframe"):
+        if len(scripts) != 1 or not scripts[0].endswith("/" + binary.name):
             raise ValueError(
                 "The launcher wheel must contain exactly the native toolframe command"
             )
@@ -137,6 +140,8 @@ def finish(args):
         wheel_sha256=sha256(wheels[0]),
     )
     checksums = [f"{sha256(archive)}  {archive.name}"]
+    if windows:
+        checksums.append(f"{sha256(binary)}  {binary.name}")
     for companion in manifest["companions"]:
         path = output / "companions" / companion["filename"]
         assert sha256(path) == companion["sha256"]
@@ -145,7 +150,9 @@ def finish(args):
     (release / f"manifest-{args.target}.json").write_text(
         json.dumps(manifest, indent=2) + "\n"
     )
-    (release / f"SHA256SUMS-{args.target}.txt").write_text("\n".join(checksums) + "\n")
+    (release / f"SHA256SUMS-{args.target}.txt").write_text(
+        "\n".join(checksums) + "\n", encoding="utf-8", newline="\n"
+    )
     print(f"Native wheel and release executable: {output}")
 
 

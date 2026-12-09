@@ -38,10 +38,11 @@ def main():
         env=env,
         check=True,
     )
-    command = output / "bin/toolframe"
+    executable = "toolframe.exe" if os.name == "nt" else "toolframe"
+    command = output / "bin" / executable
     assert (
         hashlib.sha256(command.read_bytes()).digest()
-        == hashlib.sha256((output / "release/toolframe").read_bytes()).digest()
+        == hashlib.sha256((output / "release" / executable).read_bytes()).digest()
     )
     subprocess.run([str(command), "--version"], env=env, check=True)
     subprocess.run(
@@ -82,11 +83,14 @@ def main():
         "UV_TOOL_DIR": str(output / "baseline-tools"),
         "UV_TOOL_BIN_DIR": str(output / "baseline-bin"),
     }
-    subprocess.run(
-        ["uv", "tool", "install", "--python", args.python, "toolframe==0.8.0"],
-        env=baseline_env,
-        check=True,
-    )
+    baseline = command
+    if os.name != "nt":
+        baseline = output / "baseline-bin/toolframe"
+        subprocess.run(
+            ["uv", "tool", "install", "--python", args.python, "toolframe==0.8.0"],
+            env=baseline_env,
+            check=True,
+        )
     subprocess.run(
         [
             "uv",
@@ -102,7 +106,7 @@ def main():
             str(root / "scripts/verify-retained-plugins.py"),
             *links,
             "--previous-binary",
-            str(output / "baseline-bin/toolframe"),
+            str(baseline),
             "--binary",
             str(command),
             "--runtime-root",

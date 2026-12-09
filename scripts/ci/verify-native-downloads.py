@@ -10,6 +10,7 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 TARGETS = {
+    "x86_64-pc-windows-msvc": ("Windows", "amd64"),
     "aarch64-apple-darwin": ("Darwin", "arm64"),
     "x86_64-apple-darwin": ("Darwin", "x86_64"),
     "aarch64-unknown-linux-gnu": ("Linux", "aarch64"),
@@ -89,6 +90,12 @@ def contract(bundle, repository, tag, commit, run_id, target):
     archive = f"toolframe-{version}-{target}.tar.gz"
     sums = f"SHA256SUMS-{target}.txt"
     required = {archive, manifest_name, sums}
+    if target == "x86_64-pc-windows-msvc":
+        required.add("toolframe.exe")
+        if records.get("toolframe.exe") != manifest["binary_sha256"]:
+            raise ValueError(
+                "Standalone Windows executable differs from the release manifest"
+            )
     companions = manifest.get("companions", [])
     if len(companions) != (1 if target == "x86_64-apple-darwin" else 0):
         raise ValueError("Incorrect companion set")
@@ -181,21 +188,30 @@ def verify_assets(downloads, records, repository, tag, commit, run=subprocess.ru
 
 def stage_binary(archive, manifest, output):
     """Read known regular members without performing filesystem extraction."""
+    name = (
+        "toolframe.exe"
+        if manifest.get("target") == "x86_64-pc-windows-msvc"
+        else "toolframe"
+    )
     with tarfile.open(archive, "r:gz") as bundle:
         members = bundle.getmembers()
         if (
             len(members) != 3
-            or {item.name for item in members} != {"toolframe", "LICENSE", "NOTICE"}
+            or {item.name for item in members} != {name, "LICENSE", "NOTICE"}
             or any(not item.isfile() for item in members)
             or any(item.size < 0 for item in members)
             or sum(item.size for item in members) > MAX_BYTES
         ):
             raise ValueError("Unsafe native archive members")
-        binary = bundle.extractfile(bundle.getmember("toolframe")).read()
+        binary = bundle.extractfile(bundle.getmember(name)).read()
     if hashlib.sha256(binary).hexdigest() != manifest["binary_sha256"]:
         raise ValueError("Executable checksum differs from the release manifest")
     output.mkdir(parents=True, exist_ok=False)
-    executable = output / "toolframe"
+    executable = output / name
+    if name.endswith(".exe"):
+        binary = (archive.parent / name).read_bytes()
+        if hashlib.sha256(binary).hexdigest() != manifest["binary_sha256"]:
+            raise ValueError("Standalone Windows executable differs from the archive")
     executable.write_bytes(binary)
     executable.chmod(0o755)
     return executable

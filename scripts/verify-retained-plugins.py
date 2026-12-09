@@ -13,6 +13,7 @@ import tomllib
 from pathlib import Path
 
 import httpx
+import native_console
 import tomlkit
 from ci.selection import checked_record, file_hash, record
 from verification_workspace import create_workspace, managed_verification
@@ -104,7 +105,9 @@ def main():
     parser.add_argument("--wheelhouse", type=Path)
     args = parser.parse_args()
     directory = create_workspace("toolframe-retained-", evidence=args.output)
-    old, new = directory / "previous", directory / "toolframe"
+    old = directory / ("previous" + args.previous_binary.suffix)
+    new = directory / ("toolframe" + args.binary.suffix)
+    same_release = args.binary.resolve() == args.previous_binary.resolve()
     shutil.copy2(args.previous_binary.resolve(), old)
     shutil.copy2(args.binary.resolve(), new)
     home = directory / "app"
@@ -123,6 +126,8 @@ def main():
     candidate_env = {**env, "TOOLFRAME_RUNTIME_ROOT": str(runtime_root / "candidate")}
     if args.wheelhouse:
         candidate_env["TOOLFRAME_WHEELHOUSE"] = str(args.wheelhouse.resolve())
+        if same_release:
+            previous_env["TOOLFRAME_WHEELHOUSE"] = str(args.wheelhouse.resolve())
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -180,6 +185,7 @@ def main():
             UV_INDEX_STRATEGY="first-index",
         )
     report = {
+        "baseline": "same-release restart" if same_release else "prior release",
         "previous_binary": str(args.previous_binary.resolve()),
         "previous_binary_sha256": hashlib.sha256(old.read_bytes()).hexdigest(),
         "binary": str(args.binary.resolve()),
@@ -241,7 +247,7 @@ def main():
 
     def start(binary, label, count):
         log = (directory / (label + ".log")).open("wb")
-        process = subprocess.Popen(
+        process = native_console.start(
             [str(binary), "--home", str(home), "serve"],
             env=previous_env if binary == old else candidate_env,
             cwd=directory,
@@ -270,7 +276,7 @@ def main():
             raise
 
     def stop(process, log):
-        process.terminate()
+        native_console.stop(process)
         try:
             process.wait(timeout=30)
         except subprocess.TimeoutExpired:

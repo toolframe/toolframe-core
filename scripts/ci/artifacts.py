@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = "validated-release"
 MANIFEST = "candidate.json"
 TARGETS = {
+    "x86_64-pc-windows-msvc": "win_amd64",
     "aarch64-apple-darwin": "macosx_12_0_arm64",
     "x86_64-apple-darwin": "macosx_12_0_x86_64",
     "aarch64-unknown-linux-gnu": "manylinux_2_28_aarch64",
@@ -208,6 +209,15 @@ def check_layout(directory, version, build_source):
                 or item.get("url") != url
             ):
                 raise ValueError("Invalid companion filename or versioned URL")
+        if platform_tag == "win_amd64":
+            required.add("toolframe.exe")
+            if (
+                inventory(release).get("toolframe.exe", {}).get("sha256")
+                != manifest["binary_sha256"]
+            ):
+                raise ValueError(
+                    "Windows download differs from the validated executable"
+                )
         required.update(item["filename"] for item in companions)
         if {path.name for path in release.iterdir()} != required:
             raise ValueError(f"Incomplete launcher release set: {target}")
