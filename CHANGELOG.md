@@ -18,8 +18,9 @@ For installation and platform support, see the [README](README.md).
 
 - Upgrade the launcher and Core to 0.8.6 together. Core requires SDK 0.4.2.
   Existing worker environments need SDK 0.4.2 to forward local DEBUG records.
-- Applications that pin plugin versions need Dashboard Auth 0.2.2, Streamlit
-  Dashboard 0.5.2 or Web 0.1.1 at minimum for the plugins they use with this SDK.
+- If your app pins Dashboard Auth 0.2.1, Streamlit Dashboard 0.5.1 or Web 0.1.0,
+  update those pins to 0.2.2, 0.5.2 and 0.1.1 respectively before rebuilding
+  worker environments with SDK 0.4.2.
 
 [Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.8.5...v0.8.6)
 
