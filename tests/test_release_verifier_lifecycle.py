@@ -17,7 +17,7 @@ spec.loader.exec_module(verifier)
 helper = sys.modules["verification_workspace"]
 
 
-@pytest.mark.parametrize("architecture", ["arm64", "x86_64", "x86_64-rosetta"])
+@pytest.mark.parametrize("architecture", ["arm64", "x86_64", "x86_64-rosetta", "AMD64"])
 def test_missing_binary_preserves_failure_evidence_for_each_architecture(
     tmp_path, monkeypatch, architecture
 ):

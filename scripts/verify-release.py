@@ -79,7 +79,7 @@ def main():
     original = args.binary.resolve()
     wheels = args.wheelhouse.resolve() if args.wheelhouse else None
     root = create_workspace(
-        f"toolframe-release-{args.architecture.replace('_', '-')}-",
+        f"toolframe-release-{args.architecture.lower().replace('_', '-')}-",
         evidence=args.output,
     )
     binary = root / ("toolframe" + original.suffix)
