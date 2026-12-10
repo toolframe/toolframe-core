@@ -304,7 +304,7 @@ class ConfigFile:
     def edit(self, expected_revision, change):
         if self.revision != expected_revision:
             raise PluginError("stale_plan", "toolframe.toml changed after planning")
-        document = tomlkit.parse(self.path.read_text(encoding="utf-8"))
+        document = tomlkit.parse(self.path.read_bytes().decode("utf-8"))
         change(document)
         value = Composition.model_validate(document.unwrap())
         # Recheck immediately before rename; host lock serializes managed writers.

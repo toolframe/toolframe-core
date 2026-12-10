@@ -9,14 +9,19 @@ from toolframe_core.config import ConfigFile
 def test_configuration_revision_tracks_the_exact_crlf_bytes(tmp_path):
     config = ConfigFile(tmp_path)
     config.initialize(name="測試")
-    content = config.path.read_bytes().replace(b"\n", b"\r\n")
+    plugin = b'[plugins.sample]\nsource = "./sample"\n[plugins.sample.config]\nbody = """first\nsecond"""\n'
+    content = (config.path.read_bytes() + plugin).replace(b"\n", b"\r\n")
     config.path.write_bytes(content)
-    _, revision = config.read()
+    original, revision = config.read()
+    assert original.plugins["sample"].config["body"] == "first\r\nsecond"
     assert revision == config.revision == hashlib.sha256(content).hexdigest()
     _, new_revision = config.edit(
         revision, lambda doc: doc["application"].update(name="新")
     )
-    assert config.read()[1] == new_revision
+    updated, revision = config.read()
+    assert updated.plugins["sample"].config == original.plugins["sample"].config
+    assert config.path.read_bytes() == content.replace("測試".encode(), "新".encode())
+    assert revision == new_revision
 
 
 def test_lock_path_and_file_uri_survive_a_move(tmp_path):
