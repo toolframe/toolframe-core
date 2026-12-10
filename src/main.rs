@@ -2,6 +2,8 @@
 
 mod companions;
 mod uv;
+#[cfg(windows)]
+mod windows_job;
 
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
@@ -102,6 +104,8 @@ async fn main() -> Result<()> {
         println!("toolframe {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    #[cfg(windows)]
+    windows_job::own_process_tree().context("Cannot supervise the Windows process tree")?;
     tracing_subscriber::fmt()
         .with_env_filter("warn")
         .with_writer(std::io::stderr)
