@@ -8,6 +8,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from dependencies import wheelhouse
 from test_host import fixture_source
 
 from toolframe_core import __version__, cli
@@ -229,7 +230,10 @@ def test_enabled_list_and_failed_startup_in_quiet_mode(tmp_path, capsys, monkeyp
     assert "INFO" not in output.err
 
 
-async def test_activation_error_identifies_the_worker_in_quiet_mode(tmp_path, capsys):
+async def test_activation_error_identifies_the_worker_in_quiet_mode(
+    tmp_path, capsys, monkeypatch
+):
+    monkeypatch.setenv("TOOLFRAME_WHEELHOUSE", str(wheelhouse()))
     source = fixture_source(tmp_path, "fragile", broken=True)
     config = ConfigFile(tmp_path / "app")
     config.initialize(port=0)
