@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import shutil
 import sys
+import sysconfig
 import venv
 from pathlib import Path
 
@@ -45,7 +46,13 @@ def test_retained_probe_requires_original_lock_and_installed_sdk(
     identity = "a" * 64
     directory = tmp_path / ".toolframe/environments" / identity
     venv.EnvBuilder(with_pip=False).create(directory)
-    (site_packages,) = directory.glob("lib/python*/site-packages")
+    site_packages = Path(
+        sysconfig.get_path(
+            "purelib",
+            scheme="venv",
+            vars={"base": str(directory), "platbase": str(directory)},
+        )
+    )
     metadata = site_packages / f"toolframe_sdk-{sdk}.dist-info" / "METADATA"
     metadata.parent.mkdir()
     metadata.write_text(f"Metadata-Version: 2.1\nName: toolframe-sdk\nVersion: {sdk}\n")
@@ -54,7 +61,7 @@ def test_retained_probe_requires_original_lock_and_installed_sdk(
     path.write_text(lock)
     environment = {
         "id": identity,
-        "python": str((directory / "bin/python").relative_to(tmp_path)),
+        "python": str((directory / verifier.VENV_PYTHON).relative_to(tmp_path)),
         "lock": lock,
         "runtime_profile": {"sdk_version": sdk},
     }
@@ -77,7 +84,8 @@ def test_retained_probe_requires_original_lock_and_installed_sdk(
         updated = directory.with_name("c" * 64)
         shutil.copytree(directory, updated, symlinks=True)
         environment.update(
-            id=updated.name, python=str((updated / "bin/python").relative_to(tmp_path))
+            id=updated.name,
+            python=str((updated / verifier.VENV_PYTHON).relative_to(tmp_path)),
         )
         (updated / ".ready").write_text(updated.name)
         active_id = updated.name
@@ -94,3 +102,23 @@ def test_retained_probe_requires_original_lock_and_installed_sdk(
         verifier.entry_register_environment(
             tmp_path, candidate, active_id, expected=original
         )
+
+
+def test_same_release_baseline_checks_the_selected_wheel(tmp_path):
+    wheel = tmp_path / "toolframe_sdk-0.4.3-py3-none-any.whl"
+    wheel.write_bytes(b"selected SDK")
+    sdk = {
+        "name": "toolframe-sdk",
+        "version": "0.4.3",
+        "wheels": [{"path": wheel.name}],
+    }
+    version, source = verifier.locked_sdk([sdk], tmp_path, wheel)
+    assert (version, source["sha256"]) == (
+        "0.4.3",
+        hashlib.sha256(wheel.read_bytes()).hexdigest(),
+    )
+    other = tmp_path / "other.whl"
+    other.write_bytes(b"different SDK")
+    sdk["wheels"] = [{"url": other.as_uri()}]
+    with pytest.raises(ValueError, match="differs from the selected candidate"):
+        verifier.locked_sdk([sdk], tmp_path, wheel)

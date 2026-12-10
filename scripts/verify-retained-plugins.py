@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -15,12 +16,28 @@ from pathlib import Path
 import httpx
 import native_console
 import tomlkit
+from ci.installed_locks import locked_hash
 from ci.selection import checked_record, file_hash, record
 from verification_workspace import create_workspace, managed_verification
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from toolframe_core._paths import VENV_PYTHON, relocate_lock
 
-def locked_sdk(packages):
+
+def locked_sdk(packages, directory, candidate_sdk=None):
     (sdk,) = [package for package in packages if package["name"] == "toolframe-sdk"]
+    if candidate_sdk is not None:
+        checksum = file_hash(candidate_sdk)
+        artifacts = sdk.get("wheels") or [sdk["archive"]]
+        if candidate_sdk.name != f"toolframe_sdk-{sdk['version']}-py3-none-any.whl" or {
+            locked_hash(item, directory) for item in artifacts
+        } != {checksum}:
+            raise ValueError("Installed SDK differs from the selected candidate wheel")
+        return sdk["version"], {
+            "filename": candidate_sdk.name,
+            "url": candidate_sdk.as_uri(),
+            "sha256": checksum,
+        }
     (wheel,) = sdk["wheels"]
     source = checked_record(
         "toolframe-sdk", {"version": sdk["version"], "wheel": record(wheel)}, "wheel"
@@ -40,7 +57,9 @@ def sdk_index(directory, wheels):
     return directory.as_uri()
 
 
-def entry_register_environment(home, candidate, active_id, expected=None):
+def entry_register_environment(
+    home, candidate, active_id, expected=None, candidate_sdk=None
+):
     environment = candidate["environment"]
     identifier = environment["id"]
     if identifier != active_id:
@@ -48,21 +67,24 @@ def entry_register_environment(home, candidate, active_id, expected=None):
     directory = home / ".toolframe/environments" / identifier
     python = home / environment["python"]
     if (
-        python != directory / "bin/python"
+        python != directory / VENV_PYTHON
         or (directory / ".ready").read_text() != identifier
     ):
         raise ValueError(
             "Entry Register environment does not identify its installed Python"
         )
     lock = (directory / "pylock.toml").read_bytes()
-    if lock != environment["lock"].replace("${TOOLFRAME_HOME}", str(home)).encode():
+    expanded = tomlkit.dumps(
+        relocate_lock(tomlkit.parse(environment["lock"]), home, expand=True)
+    )
+    if lock != expanded.replace("\n", os.linesep).encode("utf-8"):
         raise ValueError("Entry Register installed pylock differs from its saved lock")
     packages = tomllib.loads(lock.decode())["packages"]
     if any(package["name"] == "toolframe-core" for package in packages):
         raise ValueError(
             "The retained Entry Register backend must be independent of Core"
         )
-    version, wheel = locked_sdk(packages)
+    version, wheel = locked_sdk(packages, directory, candidate_sdk)
     installed = subprocess.check_output(
         [
             python,
@@ -120,14 +142,17 @@ def main():
         args.runtime_root.resolve() if args.runtime_root else directory / "runtime"
     )
     previous_env = {**env, "TOOLFRAME_RUNTIME_ROOT": str(runtime_root / "previous")}
-    # The previous Core creates a real old application and resolves its historical SDK.
-    # The candidate's index contains only the newly selected first-party wheels.
-    previous_env.pop("UV_INDEX", None)
     candidate_env = {**env, "TOOLFRAME_RUNTIME_ROOT": str(runtime_root / "candidate")}
+    candidate_sdk = None
     if args.wheelhouse:
-        candidate_env["TOOLFRAME_WHEELHOUSE"] = str(args.wheelhouse.resolve())
+        wheels = args.wheelhouse.resolve()
+        (candidate_sdk,) = wheels.glob("toolframe_sdk-*.whl")
+        candidate_env["TOOLFRAME_WHEELHOUSE"] = str(wheels)
         if same_release:
-            previous_env["TOOLFRAME_WHEELHOUSE"] = str(args.wheelhouse.resolve())
+            previous_env["TOOLFRAME_WHEELHOUSE"] = str(wheels)
+    if not same_release:
+        # Historical Core must resolve its original SDK from PyPI.
+        previous_env.pop("UV_INDEX", None)
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -152,17 +177,26 @@ def main():
     # Its installed public host lock identifies the exact SDK available at release.
     (host_lock,) = (runtime_root / "previous/core").glob("*/pylock.toml")
     host_packages = tomllib.loads(host_lock.read_text())["packages"]
-    if not any(
-        p["name"] == "toolframe-core" and p["version"] == "0.8.0" for p in host_packages
-    ):
-        raise ValueError("Expected the published Toolframe 0.8.0 baseline")
-    baseline_version, baseline_wheel = locked_sdk(host_packages)
-    previous_env.update(
-        UV_INDEX=sdk_index(directory / "previous-index", [baseline_wheel]),
-        UV_INDEX_STRATEGY="first-index",
+    baseline_core = (
+        subprocess.check_output([new, "--version"], text=True).strip().split()[1]
+        if same_release
+        else "0.8.0"
     )
-    if args.wheelhouse:
-        (candidate_sdk,) = args.wheelhouse.resolve().glob("toolframe_sdk-*.whl")
+    if not any(
+        p["name"] == "toolframe-core" and p["version"] == baseline_core
+        for p in host_packages
+    ):
+        raise ValueError(f"Expected Toolframe {baseline_core} as the baseline")
+    baseline_sdk = candidate_sdk if same_release else None
+    baseline_version, baseline_wheel = locked_sdk(
+        host_packages, host_lock.parent, baseline_sdk
+    )
+    if not same_release:
+        previous_env.update(
+            UV_INDEX=sdk_index(directory / "previous-index", [baseline_wheel]),
+            UV_INDEX_STRATEGY="first-index",
+        )
+    if candidate_sdk and not same_release:
         wheels = [baseline_wheel]
         checksum = file_hash(candidate_sdk)
         if candidate_sdk.name != baseline_wheel["filename"]:
@@ -298,7 +332,10 @@ def main():
         original = row(status)
         original_package = entry_register_candidate(home)
         original_environment = entry_register_environment(
-            home, original_package, original["active_status"]["environment"]
+            home,
+            original_package,
+            original["active_status"]["environment"],
+            candidate_sdk=baseline_sdk,
         )
         if (
             original_environment["sdk_version"],
@@ -339,6 +376,7 @@ def main():
                 entry_register_candidate(home),
                 active_id,
                 expected=original_environment,
+                candidate_sdk=baseline_sdk,
             )
 
         reviewed("enable")
