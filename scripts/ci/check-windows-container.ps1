@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 if ($Inside) {
     $env:TOOLFRAME_RUNTIME_ROOT = 'C:\runtime'
     $env:TOOLFRAME_WHEELHOUSE = 'C:\inputs\packages'
+    $env:UV_INDEX = 'file:///C:/inputs/index'
+    $env:UV_INDEX_STRATEGY = 'first-index'
     $binary = 'C:\inputs\toolframe.exe'
     & $binary --home 'C:\bootstrap' init
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -12,7 +14,9 @@ if ($Inside) {
     $python = @(Get-ChildItem 'C:\runtime\core\*\Scripts\python.exe')
     $wheel = @(Get-ChildItem 'C:\inputs\toolframe-*.whl')
     if ($python.Count -ne 1 -or $wheel.Count -ne 1) { throw 'Expected one Core runtime and launcher wheel' }
-    & $python[0].FullName 'C:\inputs\scripts\ci\check-windows-startup.py' --binary $binary --wheel $wheel[0].FullName --uvx 'C:\inputs\uvx.exe' --wheelhouse $env:TOOLFRAME_WHEELHOUSE --python $python[0].FullName
+    $uvx = 'C:\runtime\uv\uvx.exe'
+    Copy-Item 'C:\inputs\uvx.exe' $uvx
+    & $python[0].FullName 'C:\inputs\scripts\ci\check-windows-startup.py' --binary $binary --wheel $wheel[0].FullName --uvx $uvx --wheelhouse $env:TOOLFRAME_WHEELHOUSE --python $python[0].FullName
     exit $LASTEXITCODE
 }
 
@@ -23,6 +27,7 @@ try {
     Copy-Item "$root\build\launcher-dist\release\toolframe.exe" $stage
     Copy-Item "$root\build\launcher-dist\wheels\toolframe-*.whl" $stage
     Copy-Item "$root\build\launcher-inputs\validation-wheels" "$stage\packages" -Recurse
+    Copy-Item "$root\build\launcher-inputs\index" "$stage\index" -Recurse
     Copy-Item (Get-Command uvx.exe).Source "$stage\uvx.exe"
     Copy-Item "$root\scripts\native_console.py" "$stage\scripts"
     Copy-Item "$PSScriptRoot\check-windows-startup.py" "$stage\scripts\ci"
