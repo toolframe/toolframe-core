@@ -96,9 +96,9 @@ Streamlit AppTest.
 Native arm64 and Intel under Rosetta are distinct environments. Physical Intel,
 the macOS 12 minimum, independent desktop MCP clients, signing/notarization and
 remote CI/publication require their own evidence. The release workflow checks
-Linux ARM64 and x86-64 wheels on separate native runners, including installed
-application checks. Windows, musl Linux and multi-instance deployment are outside
-this release. Warm-cache offline startup does not establish a fully offline
+Linux ARM64, Linux x86-64 and Windows x64 wheels on separate native runners,
+including installed application checks. Musl Linux and multi-instance deployment
+are outside this release. Warm-cache offline startup does not establish a fully offline
 first installation.
 
 ## Release scenarios
@@ -183,8 +183,8 @@ directly; production callers use the asynchronous `CoreState` interface.
 ## Windows container startup
 
 On a Windows Server 2022 Docker host, prepare the launcher's `build/launcher-dist`
-and `build/launcher-inputs/validation-wheels` outputs with the Windows launcher
-workflow. With `uvx.exe` on the host PATH, run:
+and `build/launcher-inputs` outputs with the Windows launcher workflow. Install
+the workflow's pinned uvx 0.13.7 on the host PATH and run the smoke test.
 
 ```powershell
 .\scripts\ci\check-windows-container.ps1
@@ -192,5 +192,6 @@ workflow. With `uvx.exe` on the host PATH, run:
 
 The Server Core container starts with an empty runtime cache. The standalone
 executable downloads uv and Python and installs the candidate Core package.
-The test then starts the same app with the downloaded executable and with uvx,
-checks readiness and exclusive ownership, and sends a console interrupt.
+The test forcibly terminates the standalone launcher and waits for Core to exit.
+It starts the same app again with each entry point, checks readiness and
+exclusive ownership, and verifies a zero exit status after Ctrl+C.

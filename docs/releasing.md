@@ -60,10 +60,11 @@ for `publish.yml` to publish to PyPI.
 The tag must match both Python and Cargo versions. Branches and mismatched tags
 fail before validation.
 
-Each platform also installs the published Toolframe 0.8.0 baseline. That launcher
-creates its own application, plugin lock and business data using its historical
-dependencies. The test disables its Entry Register plugin, then starts the candidate
-launcher on that application. Enabling, reloading, validating and applying must
+On macOS and Linux the published Toolframe 0.8.0 launcher creates the baseline
+application, plugin lock and business data using its historical dependencies.
+Windows x64 uses the candidate executable and the same selected wheels for both
+starts. Each platform disables Entry Register and restarts the application with
+the candidate launcher. Enabling, reloading, validating and applying must
 preserve the original plugin wheel, version, source selection and data. The
 release bundle requires the successful `retained.json` evidence for the exact
 candidate executable; skipping this check cannot produce a publishable bundle.
@@ -142,8 +143,7 @@ acceptance checks before publishing containers.
 
 The CLI binaries are unsigned and not Apple-notarized. macOS 12+, Linux glibc
 2.28+, and Windows x64 are the native targets. Record the OS, CPU architecture
-and any emulation used for each check. Windows uses a same-release retained-app
-restart as its baseline until an earlier Windows release is available.
+and any emulation used for each check.
 
 ## Verify public installations
 

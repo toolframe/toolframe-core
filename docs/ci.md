@@ -1,6 +1,6 @@
 # CI checks
 
-Ordinary CI validates Python distributions, PostgreSQL integration and four native
+Ordinary CI validates Python distributions, PostgreSQL integration and five native
 launcher wheels, or promotes the matching successful validation bundle.
 When images are in scope, it builds and scans both container variants on both
 Linux architectures using that run's validated launcher and Core wheel.
@@ -53,7 +53,7 @@ paths of a rename.
 ## Reusing validated artifacts
 
 PR source updates run complete validation. A successful run seals the selected
-PyPI files, Core distributions, four native wheel/archive sets and test reports
+PyPI files, Core distributions, five native wheel/archive sets and test reports
 into `validated-release`, retained for 30 days. Main resolves the current
 dependencies before looking for a matching bundle. If a compatible release
 appeared since the PR, main tests the new selection across all platforms.
@@ -183,11 +183,13 @@ a Python wrapper. `build-launcher.py finish` exports the identical executable,
 checks its layout, and writes its release archive, checksums and manifest.
 `check-launcher-wheel.py` installs it through `uv tool install` and `uvx`, compares
 executable hashes, then runs release, skill and retained-plugin acceptance outside
-the checkout. The retained-plugin probe upgrades a Toolframe 0.8.0 application
-with the candidate executable. The published 0.8.0 launcher creates the original
+the checkout. On macOS and Linux, the retained-plugin probe upgrades a Toolframe
+0.8.0 application with the candidate executable. The published 0.8.0 launcher creates the original
 application and lock. Its host lock supplies the historical SDK wheel and hash
 for the first worker install. Only the upgrade probe makes that wheel available
-alongside the candidate SDK. After enabling, reloading and applying, it checks
+alongside the candidate SDK. Windows x64 uses the candidate launcher and its
+selected wheels for both starts of the same application. On each platform the
+probe enables, reloads and applies the retained plugin, then checks
 that the live Entry Register backend retains its environment ID, installed SDK
 version, SDK wheel hash and exact `pylock.toml` SHA-256, along with the plugin
 wheel, source and business data. The backend has no dependency on Core.
@@ -204,7 +206,8 @@ publication, native jobs download the attested executable, verify the published
 Core wheel against the candidate and exercise the same first-party selection
 using its public PyPI files. Intel also exercises the public companion download.
 
-Artifacts include Core's wheel/sdist, four native wheels, four executable archives,
+Artifacts include Core's wheel/sdist, five native wheels, five executable archives,
+the standalone Windows executable,
 release manifests/checksums, the Intel companion and JSON/XML diagnostics.
 Individual build and test artifacts are retained for 14 days. The dependency
 selection and sealed bundle are retained for 30 days. Binaries are unsigned and are not Apple-notarized.

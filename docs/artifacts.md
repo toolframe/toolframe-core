@@ -69,7 +69,7 @@ Publication remains an explicit manual operation on the exact version tag.
 Core, launcher, GitHub Release and container jobs download the bundle from their
 own publication run. Before staging any files, they verify its identity, hashes
 and producer run. Core receives its wheel and sdist, and the launcher receives
-all four native wheels. The GitHub Release publishes the native assets and
+all five native wheels. The GitHub Release publishes the native assets and
 attested `dependency-selection.json`. The public native download checks and
 standalone container rebuilds can use that manifest to verify the exact
 published first-party files. See [CI checks](ci.md#published-dependency-selection)
