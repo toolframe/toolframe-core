@@ -6,8 +6,12 @@ import re
 from collections.abc import Mapping
 
 from toolframe_sdk import PluginError, validate
+from toolframe_sdk.plugin_env import (
+    PLUGIN_ENV_PREFIX,
+    PRIVATE_AWS_KEYS,
+    environment_name,
+)
 
-PREFIX = "TOOLFRAME_PLUGIN__"
 _FIELD = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 _TYPES = {
     "string": (str,),
@@ -16,16 +20,6 @@ _TYPES = {
     "number": (int, float),
     "array": (list,),
 }
-PRIVATE_AWS_KEYS = (
-    "AWS_PROFILE",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-)
-
-
-def environment_name(plugin_id, key):
-    return f"{PREFIX}{plugin_id.upper().replace('-', '_')}__{key.upper()}"
 
 
 def private_environment(plugin_id, environ):
@@ -35,7 +29,7 @@ def private_environment(plugin_id, environ):
 
 def reserved_config_key(field):
     key = field.upper() if isinstance(field, str) else ""
-    if key.startswith(PREFIX):
+    if key.startswith(PLUGIN_ENV_PREFIX):
         key = key.rsplit("__", 1)[-1]
     return key if key in PRIVATE_AWS_KEYS else None
 

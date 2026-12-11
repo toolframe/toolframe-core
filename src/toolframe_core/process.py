@@ -9,9 +9,10 @@ import signal
 from collections import deque
 
 from toolframe_sdk import MAX_FRAME_BYTES, PluginError
+from toolframe_sdk.plugin_env import PLUGIN_ENV_PREFIX
 from toolframe_sdk.rpc import RpcPeer
 
-from .plugin_settings import PREFIX, private_environment, reserved_config_key
+from .plugin_settings import private_environment, reserved_config_key
 from .redaction import REDACTED, redact
 
 
@@ -22,7 +23,7 @@ def child_environment():
         for key, value in os.environ.items()
         if key not in ("PYTHONPATH", "PYTHONHOME")
         and not key.startswith(
-            ("TOOLFRAME_CORE_", "TOOLFRAME_LOGGING_", PREFIX, "OTEL_")
+            ("TOOLFRAME_CORE_", "TOOLFRAME_LOGGING_", PLUGIN_ENV_PREFIX, "OTEL_")
         )
         and key not in {"TOOLFRAME_TRACING_ENABLED", "TOOLFRAME_LOGS_LEVEL"}
     }
