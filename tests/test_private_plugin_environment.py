@@ -143,6 +143,13 @@ async def test_reserved_config_is_rejected_before_any_managed_write(host, key):
     [
         {"AWS_PROFILE": "private-input-value"},
         {"config": [{"aws_access_key_id": "private-input-value"}]},
+        {"config": {"nested": [{"aws_secret_access_key": "private-input-value"}]}},
+        {
+            "config": {
+                "extra": {"TOOLFRAME_PLUGIN__FOO__AWS_PROFILE": "private-input-value"}
+            }
+        },
+        {"extra": {"TOOLFRAME_PLUGIN__FOO__AWS_SESSION_TOKEN": "private-input-value"}},
     ],
 )
 async def test_misplaced_private_inputs_never_enter_operations(host, params):
@@ -160,6 +167,8 @@ async def test_misplaced_private_inputs_never_enter_operations(host, params):
     assert response.status_code == 422
     assert "private-input-value" not in response.text
     assert await host.state.operations() == before
+    for path in (host.home / "data").glob("core.sqlite*"):
+        assert b"private-input-value" not in path.read_bytes()
 
 
 async def test_misplaced_private_toml_field_never_enters_diagnostics(host):
@@ -177,23 +186,65 @@ async def test_existing_composition_with_a_reserved_key_remains_repairable(host)
     previous["access"]["mode"] = "protected"
     previous["plugins"]["foo"] = {
         "source": "./foo",
-        "config": {"aws_profile": "ready", "limit": 3},
+        "config": {
+            "aws_profile": "ready",
+            "rules": [
+                {"limit": 3, "TOOLFRAME_PLUGIN__FOO__AWS_PROFILE": "legacy-private"}
+            ],
+        },
     }
     await host.state.set_meta("last_valid_composition", previous)
     await host.close()
     with host.config.path.open("a") as stream:
         stream.write(
-            '\n[plugins.foo]\nsource="./foo"\n[plugins.foo.config]\naws_profile="old-profile"\n'
+            '\n[plugins.foo]\nsource="./foo"\n[[plugins.foo.config.rules]]\n'
+            'aws_secret_access_key="private-input-value"\n'
         )
+    original = host.config.path.read_bytes()
     restarted = await Host.create(host.home)
     try:
         assert restarted.configuration_error["code"] == "config_invalid"
         assert restarted.composition.access.mode == "protected"
-        assert restarted.composition.plugins["foo"].config == {"limit": 3}
+        assert restarted.composition.plugins["foo"].config == {"rules": [{"limit": 3}]}
+        snapshot = await restarted.state.meta("last_valid_composition")
+        assert snapshot["plugins"]["foo"]["config"] == {"rules": [{"limit": 3}]}
         assert restarted.redact("ready") == "ready"
-        assert "old-profile" not in json.dumps(restarted.configuration_error)
+        assert "private-input-value" not in json.dumps(restarted.configuration_error)
+        assert "private-input-value" not in json.dumps(await restarted.status())
+        assert host.config.path.read_bytes() == original
     finally:
         await restarted.close()
+
+
+async def test_public_structured_settings_round_trip_to_the_worker(host, tmp_path):
+    source = fixture_source(tmp_path, "rules")
+    module = source / "fixture/__init__.py"
+    schema = {
+        "type": "object",
+        "properties": {
+            "policies": {"type": "array", "items": {"type": "object"}},
+            "roles": {"type": "object"},
+        },
+        "additionalProperties": False,
+    }
+    module.write_text(
+        module.read_text()
+        .replace("id='rules',", f"id='rules', config_schema={schema!r},")
+        .replace("return {'version': 'old'}", "return self.context.config")
+    )
+    settings = {
+        "policies": [
+            {"names": ["first", "second"], "nested": {"aws_profile_label": "public"}}
+        ],
+        "roles": {"enabled": True, "limits": [1, 3]},
+    }
+    result = await operate(
+        host, "add", source=str(source), config=settings, enable=True
+    )
+    assert result["status"] == "succeeded", result
+    assert host.config.read()[0].plugins["rules"].config == settings
+    assert host.runtimes["rules"].candidate["config"] == settings
+    assert await host.call_service("rules", "rules.service", "echo", {}) == settings
 
 
 async def test_profile_names_preserve_control_status_and_plugin_identity(

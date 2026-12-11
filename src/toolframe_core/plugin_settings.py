@@ -40,23 +40,52 @@ def reserved_config_key(field):
     return key if key in PRIVATE_AWS_KEYS else None
 
 
-def check_public_config(config):
+def _reserved_fields(value):
+    pending = [value]
+    visited = set()
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, (Mapping, list, tuple)) or id(node) in visited:
+            continue
+        visited.add(id(node))
+        if isinstance(node, Mapping):
+            for field, item in node.items():
+                if key := reserved_config_key(field):
+                    yield node, field, key
+                else:
+                    pending.append(item)
+        else:
+            pending.extend(node)
+
+
+def remove_private_settings(snapshot):
+    """Repair a decoded legacy snapshot while preserving public siblings."""
+    fields = list(_reserved_fields(snapshot))
+    for parent, field, _ in fields:
+        del parent[field]
+    return bool(fields)
+
+
+def _require_object(config):
     if not isinstance(config, Mapping):
         raise PluginError("config_invalid", "Supply plugin settings as an object")
-    for field in config:
-        if key := reserved_config_key(field):
-            raise PluginError(
-                "config_invalid",
-                f"Supply {key} in the plugin's private environment",
-                {"path": [field]},
-            )
+
+
+def check_public_config(config):
+    _require_object(config)
+    for _, field, key in _reserved_fields(config):
+        raise PluginError(
+            "config_invalid",
+            f"Supply {key} in the plugin's private environment",
+            {"path": [field]},
+        )
     return config
 
 
 def check_plugin_request(request):
     check_public_config(request)
     if "config" in request:
-        check_public_config(request["config"])
+        _require_object(request["config"])
     return request
 
 
