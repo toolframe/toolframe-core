@@ -32,7 +32,7 @@ from .lockfile import write_lock
 from .mcp_access import McpAccess
 from .network import bind_host
 from .packages import Packages, floating_index_source, index_source, source_files
-from .plugin_settings import check_public_config, effective_config, reserved_config_key
+from .plugin_settings import check_plugin_request, effective_config, reserved_config_key
 from .process import WorkerProcess, group_exists, process_inventory, stop_group
 from .redaction import redact, secret_values
 from .selection import prepare_selection
@@ -445,7 +445,7 @@ class Host:
         if action == "add" and not isinstance(params.get("source"), str):
             raise PluginError("invalid_request", "Add requires a package source")
         # Requests are journaled before candidate preparation checks the schema.
-        check_public_config(params.get("config"))
+        check_plugin_request(params)
         # A retry refers to the original operation, whose own successful write
         # may already have changed the desired revision.
         existing = await self.state.idempotent_operation(

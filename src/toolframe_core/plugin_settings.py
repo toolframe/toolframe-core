@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from collections.abc import Mapping
 
 from toolframe_sdk import PluginError, validate
 
@@ -40,8 +41,8 @@ def reserved_config_key(field):
 
 
 def check_public_config(config):
-    if not isinstance(config, dict):
-        return config
+    if not isinstance(config, Mapping):
+        raise PluginError("config_invalid", "Supply plugin settings as an object")
     for field in config:
         if key := reserved_config_key(field):
             raise PluginError(
@@ -50,6 +51,13 @@ def check_public_config(config):
                 {"path": [field]},
             )
     return config
+
+
+def check_plugin_request(request):
+    check_public_config(request)
+    if "config" in request:
+        check_public_config(request["config"])
+    return request
 
 
 def _decode(raw, kind, name, plugin_id, field):
