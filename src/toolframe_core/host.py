@@ -32,7 +32,11 @@ from .lockfile import write_lock
 from .mcp_access import McpAccess
 from .network import bind_host
 from .packages import Packages, floating_index_source, index_source, source_files
-from .plugin_settings import check_plugin_request, effective_config, reserved_config_key
+from .plugin_settings import (
+    check_plugin_request,
+    effective_config,
+    remove_private_settings,
+)
 from .process import WorkerProcess, group_exists, process_inventory, stop_group
 from .redaction import redact, secret_values
 from .selection import prepare_selection
@@ -142,17 +146,14 @@ class Host:
             previous = await self.state.meta("last_valid_composition")
             # An older Core could accept AWS identity in TOML. Keep management
             # available with the recorded access policy while the file is repaired.
-            for request in (previous or {}).get("plugins", {}).values():
-                request["config"] = {
-                    key: value
-                    for key, value in request.get("config", {}).items()
-                    if not reserved_config_key(key)
-                }
+            repaired = remove_private_settings((previous or {}).get("plugins", {}))
             self.composition = (
                 Composition.model_validate(previous)
                 if previous
                 else Composition(application=Application(id="unconfigured"))
             )
+            if repaired:
+                await self.state.set_meta("last_valid_composition", previous)
             self.revision = self.config.revision
         self.initial_application = self.composition.application.model_dump()
         self.stores = await RetainedStores.load(self.state)

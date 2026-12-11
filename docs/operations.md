@@ -171,7 +171,9 @@ environment, including when reusing an installed wheel.
 Private AWS identity uses the same plugin ID with `AWS_PROFILE`,
 `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` as reserved
 keys. Supply those inputs in the launch environment. Core forwards their exact
-names only to the active worker for that plugin. Package builds, metadata and
+names only to the active worker for that plugin. Core rejects these private keys
+at any depth in TOML plugin settings and management operation parameters,
+including objects inside arrays. Package builds, metadata and
 scratch validation run with the scoped variables removed. Private inputs stay
 outside the candidate configuration and its digest. After rotating credentials,
 restart Core with the new environment.
