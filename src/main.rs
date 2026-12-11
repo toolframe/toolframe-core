@@ -23,10 +23,10 @@ fn tracing_requested(value: Option<&str>) -> Result<bool> {
 
 fn core_requirement(postgres: bool, tracing: bool) -> &'static str {
     match (postgres, tracing) {
-        (true, true) => "toolframe-core[postgres,tracing]==0.8.6",
-        (true, false) => "toolframe-core[postgres]==0.8.6",
-        (false, true) => "toolframe-core[tracing]==0.8.6",
-        (false, false) => "toolframe-core==0.8.6",
+        (true, true) => "toolframe-core[postgres,tracing]==0.9.0",
+        (true, false) => "toolframe-core[postgres]==0.9.0",
+        (false, true) => "toolframe-core[tracing]==0.9.0",
+        (false, false) => "toolframe-core==0.9.0",
     }
 }
 
@@ -42,8 +42,18 @@ fn python_request(os: &str, architecture: &str) -> Result<String> {
     Ok(format!("cpython-3.14.7-{os}-{architecture}-{libc}"))
 }
 
-fn bootstrap_command(path: &std::path::Path) -> Command {
+fn without_plugin_settings(path: &std::path::Path) -> Command {
     let mut command = Command::new(path);
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().starts_with("TOOLFRAME_PLUGIN__") {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
+fn bootstrap_command(path: &std::path::Path) -> Command {
+    let mut command = without_plugin_settings(path);
     for (key, _) in env::vars_os() {
         let name = key.to_string_lossy();
         if name.starts_with("OTEL_")
@@ -277,18 +287,18 @@ mod tests {
 
     #[test]
     fn runtime_profiles_select_only_the_requested_extras() {
-        assert_eq!(core_requirement(false, false), "toolframe-core==0.8.6");
+        assert_eq!(core_requirement(false, false), "toolframe-core==0.9.0");
         assert_eq!(
             core_requirement(false, true),
-            "toolframe-core[tracing]==0.8.6"
+            "toolframe-core[tracing]==0.9.0"
         );
         assert_eq!(
             core_requirement(true, false),
-            "toolframe-core[postgres]==0.8.6"
+            "toolframe-core[postgres]==0.9.0"
         );
         assert_eq!(
             core_requirement(true, true),
-            "toolframe-core[postgres,tracing]==0.8.6"
+            "toolframe-core[postgres,tracing]==0.9.0"
         );
     }
 }

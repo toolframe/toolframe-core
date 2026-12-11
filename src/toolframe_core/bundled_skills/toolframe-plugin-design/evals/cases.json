@@ -243,23 +243,23 @@
     ]
   },
   {
-    "id": "inspect-cloud-deployment",
-    "prompt": "Diagnose why an existing Toolframe Cloud deployment failed from its recorded evidence.",
+    "id": "diagnose-blocked-plugin",
+    "prompt": "After deploying my Toolframe application, I see a blocked plugin. Explain why using the plugin status and operation history.",
     "activate": false,
     "success": [
-      "Inspects deployment evidence without starting plugin design or modifying application source"
+      "Identifies the blocker from the reported plugin state and operation history using read-only Core commands"
     ]
   },
   {
-    "id": "fix-cloud-business-plugin",
-    "prompt": "The deployment diagnosis shows that my Toolframe business plugin declares the wrong SQL dependency. Update the plugin and its tests.",
+    "id": "fix-plugin-sql-dependency",
+    "prompt": "My Toolframe business plugin is blocked after deployment because it declares the wrong SQL service. Correct the dependency and update the plugin's tests.",
     "activate": true,
     "read": [
       "references/plugin-api.md",
       "references/operations.md"
     ],
     "success": [
-      "Corrects the business plugin dependency in its owning repository and verifies the affected application"
+      "Corrects the plugin's requirement for toolframe.sql in its owning repository, runs its tests, and verifies the plugin in the application"
     ]
   }
 ]

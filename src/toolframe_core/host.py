@@ -32,6 +32,11 @@ from .lockfile import write_lock
 from .mcp_access import McpAccess
 from .network import bind_host
 from .packages import Packages, floating_index_source, index_source, source_files
+from .plugin_settings import (
+    check_plugin_request,
+    effective_config,
+    remove_private_settings,
+)
 from .process import WorkerProcess, group_exists, process_inventory, stop_group
 from .redaction import redact, secret_values
 from .selection import prepare_selection
@@ -139,11 +144,16 @@ class Host:
 
             self.configuration_error = error.as_dict()
             previous = await self.state.meta("last_valid_composition")
+            # An older Core could accept AWS identity in TOML. Keep management
+            # available with the recorded access policy while the file is repaired.
+            repaired = remove_private_settings((previous or {}).get("plugins", {}))
             self.composition = (
                 Composition.model_validate(previous)
                 if previous
                 else Composition(application=Application(id="unconfigured"))
             )
+            if repaired:
+                await self.state.set_meta("last_valid_composition", previous)
             self.revision = self.config.revision
         self.initial_application = self.composition.application.model_dump()
         self.stores = await RetainedStores.load(self.state)
@@ -435,6 +445,8 @@ class Host:
             raise PluginError("invalid_request", "This action requires a plugin ID")
         if action == "add" and not isinstance(params.get("source"), str):
             raise PluginError("invalid_request", "Add requires a package source")
+        # Requests are journaled before candidate preparation checks the schema.
+        check_plugin_request(params)
         # A retry refers to the original operation, whose own successful write
         # may already have changed the desired revision.
         existing = await self.state.idempotent_operation(
@@ -610,6 +622,22 @@ class Host:
                 if candidate:
                     selected[name] = await self.state.candidate(candidate)
         return selected
+
+    async def _reviewed_candidate(self, name, identifier):
+        candidate = await self.state.candidate(identifier)
+        current = effective_config(
+            name,
+            candidate["definition"]["config_schema"],
+            self.composition.plugins[name].config,
+            os.environ,
+        )
+        if digest(current) != digest(candidate["config"]):
+            raise PluginError(
+                "stale_plan",
+                f"Effective configuration for {name} changed after planning",
+                {"plugin_id": name},
+            )
+        return candidate
 
     async def _dispatch(self, action, params, operation):
         (await self.refresh())
@@ -828,9 +856,10 @@ class Host:
             if action in ("reload", "enable"):
                 candidate = (
                     (
-                        await self.state.candidate(
+                        await self._reviewed_candidate(
+                            name,
                             approved.get("target_candidate")
-                            or approved["candidates"][name]
+                            or approved["candidates"][name],
                         )
                     )
                     if approved
@@ -862,14 +891,19 @@ class Host:
             proposed = {}
             for member, request in self.composition.plugins.items():
                 self.check_cancel(operation)
-                (await self.state.stopped(member, False))
                 if request.enabled:
                     with _plugin_error_context(member):
                         proposed[member] = (
-                            (await self.state.candidate(approved["candidates"][member]))
+                            (
+                                await self._reviewed_candidate(
+                                    member, approved["candidates"][member]
+                                )
+                            )
                             if approved
                             else await self._prepare(member, operation, installed=True)
                         )
+            for member in self.composition.plugins:
+                await self.state.stopped(member, False)
             changed = {
                 member
                 for member in proposed.keys() | self.graph.candidates.keys()
@@ -1212,6 +1246,7 @@ class Host:
             candidate["entrypoint"],
             lambda method, params: self.worker_call(runtime, method, params),
             cwd=self.home,
+            plugin_id=None if self.scratch else name,
             host_token=f"{self.host_run}/{name}/{generation}",
             service_log=self.console
             if isinstance(self.console, ServiceLogger)

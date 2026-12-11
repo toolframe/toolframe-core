@@ -1360,7 +1360,7 @@ wheels = [
 
 [[package]]
 name = "toolframe-core"
-version = "0.8.6"
+version = "0.9.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -1424,7 +1424,7 @@ dev = [
 
 [[package]]
 name = "toolframe-sdk"
-version = "0.4.2"
+version = "0.4.3"
 source = { editable = "../toolframe-sdk" }
 dependencies = [
     { name = "jsonschema" },
@@ -1439,15 +1439,17 @@ tracing = [
 
 [package.metadata]
 requires-dist = [
+    { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.42,<2" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'tracing'", specifier = ">=1.44,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'tracing'", specifier = ">=1.44,<2" },
     { name = "pydantic", specifier = ">=2.12.5,<3" },
 ]
-provides-extras = ["tracing"]
+provides-extras = ["aws", "tracing"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "boto3", specifier = ">=1.42,<2" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.44,<2" },
     { name = "opentelemetry-sdk", specifier = ">=1.44,<2" },
     { name = "pytest", specifier = ">=8,<10" },

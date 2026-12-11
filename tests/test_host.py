@@ -57,7 +57,7 @@ class Example(Plugin):
     return source
 
 
-async def operate(host, action, **params):
+async def operate(host, action, /, **params):
     operation = await host.submit(action, params)
     return await host.wait_operation(operation["id"])
 

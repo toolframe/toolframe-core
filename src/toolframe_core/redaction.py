@@ -5,6 +5,8 @@ from urllib.parse import quote
 
 import tomlkit
 
+from .plugin_settings import reserved_config_key
+
 REDACTED = "[REDACTED]"
 SENSITIVE_KEY = re.compile(
     r"password|passphrase|secret|token|api[_-]?key|authorization|credential",
@@ -71,7 +73,7 @@ def redact(value, secrets, *, field=""):
             value = {**value, "config": REDACTED}
         return {
             key: REDACTED
-            if SENSITIVE_KEY.search(key)
+            if SENSITIVE_KEY.search(key) or reserved_config_key(key)
             else redact(item, secrets, field=key)
             for key, item in value.items()
         }
