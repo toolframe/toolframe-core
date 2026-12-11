@@ -4,10 +4,12 @@
 import json
 import sys
 
+import httpx
 import pytest
 from test_host import fixture_source, host, operate  # noqa: F401
 from toolframe_sdk import PluginError
 
+from toolframe_core.api import create_app
 from toolframe_core.host import Host
 from toolframe_core.packages import command
 from toolframe_core.plugin_settings import (
@@ -134,6 +136,40 @@ async def test_reserved_config_is_rejected_before_any_managed_write(host, key):
     )
     exported = host.redact_composition({"plugins": {"foo": {"config": config}}})
     assert exported["plugins"]["foo"]["config"][key] == "[REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"AWS_PROFILE": "private-input-value"},
+        {"config": [{"aws_access_key_id": "private-input-value"}]},
+    ],
+)
+async def test_misplaced_private_inputs_never_enter_operations(host, params):
+    before = await host.state.operations()
+    app = create_app(host, manage_lifespan=False)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app),
+        base_url="http://127.0.0.1:9876",
+        headers={"Authorization": f"Bearer {host.token}"},
+    ) as client:
+        response = await client.post(
+            "/_toolframe/v1/operations",
+            json={"action": "add", "params": {"source": "./foo", **params}},
+        )
+    assert response.status_code == 422
+    assert "private-input-value" not in response.text
+    assert await host.state.operations() == before
+
+
+async def test_misplaced_private_toml_field_never_enters_diagnostics(host):
+    with host.config.path.open("a") as stream:
+        stream.write(
+            '\n[plugins.foo]\nsource="./foo"\naws_secret_access_key="private-input-value"\n'
+        )
+    with pytest.raises(PluginError) as error:
+        await host.refresh()
+    assert "private-input-value" not in json.dumps(error.value.as_dict())
 
 
 async def test_existing_composition_with_a_reserved_key_remains_repairable(host):
