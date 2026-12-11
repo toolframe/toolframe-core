@@ -13,6 +13,7 @@ from test_host import host  # noqa: F401
 from toolframe_core.access import PASSWORD_COOKIE
 from toolframe_core.api import COOKIE, create_app
 from toolframe_core.config import Application, PluginRequest
+from toolframe_core.host import Runtime
 from toolframe_core.oidc_access import BROWSER_COOKIE
 
 CASES = [
@@ -90,8 +91,11 @@ async def test_oidc_browser_and_user_cookie_scheme(
         id=host.composition.application.id, public_url=public_url
     )
     host.composition.access.oidc_provider = "oidc"
-    host.composition.plugins["oidc"] = PluginRequest(
-        source="pypi:fixture", config={"public_url": public_url}
+    host.composition.plugins["oidc"] = PluginRequest(source="pypi:fixture")
+    monkeypatch.setitem(
+        host.runtimes,
+        "oidc",
+        Runtime("oidc", "test", {"config": {"public_url": public_url}}),
     )
     host.graph.definitions["oidc"] = SimpleNamespace(provider_kind="oidc-auth")
     monkeypatch.setattr(host, "healthy_runtime", lambda name: name == "oidc")
