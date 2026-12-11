@@ -8,15 +8,12 @@ import httpx
 import pytest
 from test_host import fixture_source, host, operate  # noqa: F401
 from toolframe_sdk import PluginError
+from toolframe_sdk.plugin_env import PRIVATE_AWS_KEYS, environment_name
 
 from toolframe_core.api import create_app
 from toolframe_core.host import Host
 from toolframe_core.packages import command
-from toolframe_core.plugin_settings import (
-    PRIVATE_AWS_KEYS,
-    effective_config,
-    environment_name,
-)
+from toolframe_core.plugin_settings import effective_config
 
 
 async def test_build_and_metadata_exclude_scoped_settings_and_workers_receive_only_their_private_keys(
