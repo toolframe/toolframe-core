@@ -46,7 +46,7 @@ def install_routes(app, host):
         origin = host.composition.application.public_url
         if (
             not origin
-            or host.composition.plugins[name].config.get("public_url", "").rstrip("/")
+            or host.runtimes[name].candidate["config"].get("public_url", "").rstrip("/")
             != origin
         ):
             raise PluginError(

@@ -144,6 +144,30 @@ Set `watch=true` on a local plugin to enable stable, debounced validation and
 reload. Watch does not enable disabled or manually stopped plugins, migrate
 existing data, force termination or restart Core.
 
+### Plugin environment settings
+
+A plugin can expose individual configuration fields through the Core process
+environment. For example, when `object-store-s3` exposes `bucket`, set
+`TOOLFRAME_PLUGIN__OBJECT_STORE_S3__BUCKET` before starting Core. Use the
+registered plugin ID in uppercase, replace each hyphen with an underscore, and
+append the uppercase field name after the second double underscore.
+
+Authors opt in with `"x-toolframe-env": true` on a public, top-level
+`config_schema.properties` entry. Use a lowercase snake_case name and an
+explicit type of `string`, `boolean`, `integer`, `number`, or `array` with
+`items.type` set to `string`. Core preserves strings verbatim, including an
+empty string. Booleans, integers and finite numbers use JSON syntax. Supply
+a string array as complete JSON, for example `["reports.read","reports.write"]`.
+It replaces the full TOML array. Configure nested objects in TOML.
+
+The environment value takes precedence over TOML. With both omitted, the plugin
+receives its usual configuration and can apply its own default. Core validates
+the effective configuration against the complete schema before activation.
+An invalid override fails preflight. The candidate ID includes the effective
+configuration, and the worker receives it in `context.config`. The TOML file
+retains the operator's original values. Restart Core after changing its launch
+environment, including when reusing an installed wheel.
+
 ## LAN access
 
 The default listener is `127.0.0.1`. Override it for one run:

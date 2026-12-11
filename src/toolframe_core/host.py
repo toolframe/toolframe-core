@@ -32,6 +32,7 @@ from .lockfile import write_lock
 from .mcp_access import McpAccess
 from .network import bind_host
 from .packages import Packages, floating_index_source, index_source, source_files
+from .plugin_settings import effective_config
 from .process import WorkerProcess, group_exists, process_inventory, stop_group
 from .redaction import redact, secret_values
 from .selection import prepare_selection
@@ -611,6 +612,22 @@ class Host:
                     selected[name] = await self.state.candidate(candidate)
         return selected
 
+    async def _reviewed_candidate(self, name, identifier):
+        candidate = await self.state.candidate(identifier)
+        current = effective_config(
+            name,
+            candidate["definition"]["config_schema"],
+            self.composition.plugins[name].config,
+            os.environ,
+        )
+        if digest(current) != digest(candidate["config"]):
+            raise PluginError(
+                "stale_plan",
+                f"Effective configuration for {name} changed after planning",
+                {"plugin_id": name},
+            )
+        return candidate
+
     async def _dispatch(self, action, params, operation):
         (await self.refresh())
         name = params.get("id")
@@ -828,9 +845,10 @@ class Host:
             if action in ("reload", "enable"):
                 candidate = (
                     (
-                        await self.state.candidate(
+                        await self._reviewed_candidate(
+                            name,
                             approved.get("target_candidate")
-                            or approved["candidates"][name]
+                            or approved["candidates"][name],
                         )
                     )
                     if approved
@@ -862,14 +880,19 @@ class Host:
             proposed = {}
             for member, request in self.composition.plugins.items():
                 self.check_cancel(operation)
-                (await self.state.stopped(member, False))
                 if request.enabled:
                     with _plugin_error_context(member):
                         proposed[member] = (
-                            (await self.state.candidate(approved["candidates"][member]))
+                            (
+                                await self._reviewed_candidate(
+                                    member, approved["candidates"][member]
+                                )
+                            )
                             if approved
                             else await self._prepare(member, operation, installed=True)
                         )
+            for member in self.composition.plugins:
+                await self.state.stopped(member, False)
             changed = {
                 member
                 for member in proposed.keys() | self.graph.candidates.keys()

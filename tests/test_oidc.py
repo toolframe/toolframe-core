@@ -189,6 +189,8 @@ async def test_discovery_gateway_and_optional_oidc_failure_preserve_keys(
 
     host.composition, host.revision = host.config.edit(host.config.revision, configure)
     existing = await key(host)
+    # An environment override can supply the URL even when TOML omits it.
+    host.composition.plugins["oidc-auth"].config.pop("public_url")
     async with client(host) as alternate:
         redirect = await alternate.get("/_toolframe/oidc/login/fixture")
         assert redirect.status_code == 303
