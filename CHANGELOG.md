@@ -2,6 +2,36 @@
 
 For installation and platform support, see the [README](README.md).
 
+## v0.9.0 — 2026-12-11
+
+### Added
+
+- Override a plugin's opted-in public settings with `TOOLFRAME_PLUGIN__<ID>__<KEY>`.
+  Core validates the effective settings before activation and leaves `toolframe.toml` intact.
+
+### Changed
+
+- Each release includes `dependency-selection.json` with the exact PyPI wheel
+  and source distribution hashes used to validate Core and its plugins.
+
+### Security
+
+- Core passes scoped AWS identity variables only to the matching active worker
+  and rejects private AWS fields in plugin configuration and management requests before journaling.
+
+### Upgrade notes
+
+- Upgrade the launcher and Core together to 0.9.0. Core requires SDK 0.4.3 and
+  selects it for new worker environments. Restart Core after changing its launch environment.
+- When upgrading the S3 or PostgreSQL provider to 0.3.0, migrate its retired
+  environment variables before restarting Core. S3 stops activation if the
+  explicitly selected AWS identity fails its bucket check. See the
+  [S3 migration guide](https://github.com/toolframe/toolframe-object-store-s3/blob/v0.3.0/docs/setup.md)
+  and [PostgreSQL settings](https://github.com/toolframe/toolframe-sql-postgres/blob/v0.3.0/docs/operations.md).
+
+[Plugin environment settings](https://github.com/toolframe/toolframe-core/blob/v0.9.0/docs/operations.md#plugin-environment-settings)
+· [Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.8.6...v0.9.0)
+
 ## v0.8.6 — 2026-12-09
 
 ### Added

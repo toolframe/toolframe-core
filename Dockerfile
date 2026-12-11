@@ -33,7 +33,7 @@ FROM scratch AS ci-dependency-index
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 ARG TARGETARCH
-ARG TOOLFRAME_VERSION=0.8.6
+ARG TOOLFRAME_VERSION=0.9.0
 ARG TOOLFRAME_REVISION
 LABEL org.opencontainers.image.source="https://github.com/toolframe/toolframe-core" \
       org.opencontainers.image.title="Toolframe" \
@@ -120,7 +120,7 @@ RUN set -eu; \
     done
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:46bae1955087b0be4992274c775bbc94896c664fad4a45c0ab0cbbb6d4cf47ea AS distroless
-ARG TOOLFRAME_VERSION=0.8.6
+ARG TOOLFRAME_VERSION=0.9.0
 ARG TOOLFRAME_REVISION
 LABEL org.opencontainers.image.source="https://github.com/toolframe/toolframe-core" \
       org.opencontainers.image.title="Toolframe (Distroless)" \
