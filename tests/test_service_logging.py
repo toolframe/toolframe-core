@@ -109,7 +109,7 @@ async def test_worker_forwarding_keeps_full_records_and_a_bounded_tail(
         "level": "DEBUG",
         "logger": "toolframe.plugin.demo",
         "message": "長" * 3000,
-        "attributes": {"toolframe.plugin.id": "other"},
+        "attributes": {"toolframe.plugin.id": "other", "detail": "private-profile"},
         "trace_id": "abc",
     }
     reader = asyncio.StreamReader()
@@ -119,7 +119,7 @@ async def test_worker_forwarding_keeps_full_records_and_a_bounded_tail(
             + json.dumps(event, ensure_ascii=False)
             + "\n"
             + json.dumps(event)
-            + "\nraw without newline"
+            + "\nraw private-profile without newline"
         ).encode()
     )
     reader.feed_eof()
@@ -127,6 +127,7 @@ async def test_worker_forwarding_keeps_full_records_and_a_bounded_tail(
         worker = object.__new__(WorkerProcess)
         worker.process = type("Process", (), {"stderr": reader})()
         worker.logs, worker.log_callback = [], None
+        worker.private_values = {"private-profile"}
         worker.service_log, worker.framed_logs = logger, True
         worker.trace_attributes = {
             "toolframe.plugin.id": "demo",
@@ -138,8 +139,10 @@ async def test_worker_forwarding_keeps_full_records_and_a_bounded_tail(
     assert events[0]["message"] == event["message"]
     assert events[0]["trace_id"] == "abc"
     assert events[0]["attributes"]["toolframe.plugin.id"] == "demo"
+    assert events[0]["attributes"]["detail"] == "[REDACTED]"
+    assert "private-profile" not in json.dumps(events)
     assert len(worker.logs[0]) < len(json.dumps(event, ensure_ascii=False))
-    assert worker.logs[-1] == "raw without newline"
+    assert worker.logs[-1] == "raw [REDACTED] without newline"
 
 
 async def test_configured_sinks_use_separate_levels_formats_and_restore_uvicorn(

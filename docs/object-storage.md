@@ -42,12 +42,15 @@ scopes. It uses the same business service through the authenticated service API:
 The storage service itself is never a visitor-facing API. Dashboard media stays
 behind Core's existing access policy; no public file route is added.
 
-For S3, configure the plugin's existing bucket, endpoint, region and optional
-prefix before enabling it. Credentials come from the standard AWS credential
-chain in the Core environment; keep them outside composition and source control.
-The provider never creates or makes a bucket public. Use a separate application
-and bucket/prefix for runtime acceptance checks against RustFS or another S3
-service. The S3 plugin README documents its configuration and integration test.
+For S3, create a private bucket and configure its name, endpoint, region and
+optional prefix before enabling the plugin. For example, set
+`TOOLFRAME_PLUGIN__OBJECT_STORE_S3__BUCKET` to select the bucket and
+`TOOLFRAME_PLUGIN__OBJECT_STORE_S3__AWS_PROFILE` to select its private AWS
+profile. With no plugin-specific identity, the provider uses the standard AWS
+credential chain. Use a separate application and bucket/prefix for runtime
+acceptance checks against RustFS or another S3 service. See the
+[S3 provider setup](https://github.com/toolframe/toolframe-object-store-s3/blob/main/docs/setup.md)
+for bucket permissions and identity options.
 
 Current bounds are 64 MiB per object, 256 KiB per wire chunk, and ten-minute upload
 sessions; the sample gallery accepts PNG/JPEG/WebP files up to 20 MiB. Transfers

@@ -4,7 +4,6 @@ import json
 import math
 import re
 
-from jsonschema import ValidationError
 from toolframe_sdk import PluginError, validate
 
 PREFIX = "TOOLFRAME_PLUGIN__"
@@ -26,6 +25,31 @@ PRIVATE_AWS_KEYS = (
 
 def environment_name(plugin_id, key):
     return f"{PREFIX}{plugin_id.upper().replace('-', '_')}__{key.upper()}"
+
+
+def private_environment(plugin_id, environ):
+    names = (environment_name(plugin_id, key) for key in PRIVATE_AWS_KEYS)
+    return {name: environ[name] for name in names if name in environ}
+
+
+def reserved_config_key(field):
+    key = field.upper() if isinstance(field, str) else ""
+    if key.startswith(PREFIX):
+        key = key.rsplit("__", 1)[-1]
+    return key if key in PRIVATE_AWS_KEYS else None
+
+
+def check_public_config(config):
+    if not isinstance(config, dict):
+        return config
+    for field in config:
+        if key := reserved_config_key(field):
+            raise PluginError(
+                "config_invalid",
+                f"Supply {key} in the plugin's private environment",
+                {"path": [field]},
+            )
+    return config
 
 
 def _decode(raw, kind, name, plugin_id, field):
@@ -58,7 +82,7 @@ def _private(spec):
 
 
 def effective_config(plugin_id, schema, configured, environ):
-    effective = dict(configured)
+    effective = dict(check_public_config(configured))
     overrides = {}
     for field, spec in schema.get("properties", {}).items():
         if not isinstance(spec, dict) or spec.get("x-toolframe-env") is not True:
@@ -90,8 +114,8 @@ def effective_config(plugin_id, schema, configured, environ):
             overrides[field] = name
     try:
         validate(schema, effective)
-    except ValidationError as error:
-        path = list(error.absolute_path)
+    except Exception as error:  # noqa: BLE001 -- schema and reference errors must omit the input value
+        path = list(getattr(error, "absolute_path", ()))
         source = overrides.get(path[0] if path else None, "plugin configuration")
         raise PluginError(
             "config_invalid",

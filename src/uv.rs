@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
 use reqwest::{Client, redirect::Policy};
 use sha2::{Digest, Sha256};
-use tokio::{process::Command, time};
+use tokio::time;
 use tracing::info;
 use zip::ZipArchive;
 
@@ -260,7 +260,7 @@ async fn inspect_candidate(
 
     let output = time::timeout(
         VERSION_CHECK_TIMEOUT,
-        Command::new(&path)
+        crate::without_plugin_settings(&path)
             .arg("--version")
             .stdin(Stdio::null())
             .kill_on_drop(true)

@@ -32,7 +32,7 @@ from .lockfile import write_lock
 from .mcp_access import McpAccess
 from .network import bind_host
 from .packages import Packages, floating_index_source, index_source, source_files
-from .plugin_settings import effective_config
+from .plugin_settings import check_public_config, effective_config, reserved_config_key
 from .process import WorkerProcess, group_exists, process_inventory, stop_group
 from .redaction import redact, secret_values
 from .selection import prepare_selection
@@ -140,6 +140,14 @@ class Host:
 
             self.configuration_error = error.as_dict()
             previous = await self.state.meta("last_valid_composition")
+            # An older Core could accept AWS identity in TOML. Keep management
+            # available with the recorded access policy while the file is repaired.
+            for request in (previous or {}).get("plugins", {}).values():
+                request["config"] = {
+                    key: value
+                    for key, value in request.get("config", {}).items()
+                    if not reserved_config_key(key)
+                }
             self.composition = (
                 Composition.model_validate(previous)
                 if previous
@@ -436,6 +444,8 @@ class Host:
             raise PluginError("invalid_request", "This action requires a plugin ID")
         if action == "add" and not isinstance(params.get("source"), str):
             raise PluginError("invalid_request", "Add requires a package source")
+        # Requests are journaled before candidate preparation checks the schema.
+        check_public_config(params.get("config"))
         # A retry refers to the original operation, whose own successful write
         # may already have changed the desired revision.
         existing = await self.state.idempotent_operation(
@@ -1235,6 +1245,7 @@ class Host:
             candidate["entrypoint"],
             lambda method, params: self.worker_call(runtime, method, params),
             cwd=self.home,
+            plugin_id=None if self.scratch else name,
             host_token=f"{self.host_run}/{name}/{generation}",
             service_log=self.console
             if isinstance(self.console, ServiceLogger)

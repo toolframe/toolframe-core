@@ -13,6 +13,7 @@ from toolframe_sdk.logging import record_attributes
 
 from .config import LoggingSettings
 from .logfiles import RotatingLogFile
+from .redaction import redact
 
 
 def style(text, code, stream):
@@ -118,7 +119,9 @@ class ServiceLogger(logging.Logger):
             output.level <= logging.DEBUG for output in router.outputs
         )
 
-    def worker_line(self, plugin, generation, line, framed):
+    def worker_line(
+        self, plugin, generation, line, framed, *, private_values=frozenset()
+    ):
         marked = line.startswith("\x1e")
         event = None
         if marked or (not framed and line.startswith("{")):
@@ -153,10 +156,17 @@ class ServiceLogger(logging.Logger):
                     )
                 )
             ):
+                if private_values:
+                    event["message"] = redact(
+                        event["message"], private_values, field="message"
+                    )
+                    attrs = redact(attrs, private_values)
                 event["attributes"] = {**attrs, **identity}
                 self.log(level, event["message"], extra={"worker_event": event})
                 return
         if self.worker_output:
+            if private_values:
+                line = redact(line, private_values, field="lines")
             self.info(
                 "%s", line, extra={**identity, "toolframe.worker.stream": "stderr"}
             )

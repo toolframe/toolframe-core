@@ -25,6 +25,7 @@ from pydantic import (
 from toolframe_sdk import PluginError
 
 from .network import bind_host
+from .plugin_settings import check_public_config
 
 
 def validate_plugin_id(identifier: str) -> str:
@@ -83,7 +84,9 @@ class PluginRequest(Model):
     source: str
     enabled: bool = False
     watch: bool = False
-    config: dict = Field(default_factory=dict)
+    config: Annotated[dict, BeforeValidator(check_public_config)] = Field(
+        default_factory=dict
+    )
 
 
 class RuntimeSettings(Model):

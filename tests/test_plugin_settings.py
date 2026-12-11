@@ -96,6 +96,14 @@ def test_invalid_opt_in_fails_even_without_an_override(field, spec):
         effective_config("test", schema, {}, {})
 
 
+def test_unresolved_schema_reference_reports_a_safe_preflight_error():
+    schema = {"properties": {"opaque": {"$ref": "#/$defs/missing"}}}
+    with pytest.raises(PluginError) as error:
+        effective_config("test", schema, {"opaque": "private-input"}, {})
+    assert error.value.code == "config_invalid"
+    assert "private-input" not in json.dumps(error.value.as_dict())
+
+
 async def test_plan_refresh_and_retained_restart_use_effective_config(
     host,  # noqa: F811 -- imported pytest fixture
     tmp_path,
