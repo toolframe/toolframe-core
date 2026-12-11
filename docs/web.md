@@ -7,8 +7,8 @@ The Web cohort is independent of business workers and the Dashboard UI cohort.
 
 ## Create a notes application
 
-Use a Core 0.8 executable or `toolframe-core` Python entry point. Install the CLI
-and select the published Web authoring package explicitly:
+Use the Toolframe launcher or the `toolframe-core` Python entry point with Core
+`>=0.8,<1`. Install the CLI and select the published Web authoring package.
 
 ```sh
 uv tool install 'toolframe>=0.8,<1'
