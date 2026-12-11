@@ -29,6 +29,7 @@ from packaging.version import Version
 from toolframe_sdk import PluginError
 
 from .config import Composition, ConfigFile, HostLock, validate_plugin_id
+from .process import child_environment
 from .state import StateSettings
 
 __all__ = [
@@ -203,6 +204,7 @@ def _processes():
     try:
         result = subprocess.run(
             ["/bin/ps", "-axo", "pid=,pgid=,command="],
+            env=child_environment(),
             check=True,
             capture_output=True,
             text=True,

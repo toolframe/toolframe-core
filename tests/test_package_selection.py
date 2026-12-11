@@ -222,13 +222,14 @@ async def test_backend_and_requested_extras_participate_in_backtracking(index):
         ("0.4.1", False, None, False, True),
         ("0.4.1", True, None, False, False),
         ("0.4.1", False, None, True, False),
-        ("0.4.2", False, "d" * 64, False, False),
-        ("0.4.3", False, None, False, False),
+        ("0.4.2", False, None, False, True),
+        ("0.4.3", False, "d" * 64, False, False),
+        ("0.4.4", False, None, False, False),
         ("0.3.9", False, None, False, False),
     ],
 )
 def test_retained_worker_profile(sdk, tracing, checksum, depends_on_core, expected):
-    current = {"sdk_version": "0.4.2", "sdk_sha256": None, "tracing": False}
+    current = {"sdk_version": "0.4.3", "sdk_sha256": None, "tracing": False}
     lock = '[[packages]]\nname = "toolframe-sdk"\n'
     if depends_on_core:
         lock += '[[packages]]\nname = "toolframe-core"\n'

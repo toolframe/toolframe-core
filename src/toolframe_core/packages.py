@@ -32,13 +32,13 @@ from toolframe_sdk import (
     PluginDefinition,
     PluginError,
     digest,
-    validate,
 )
 from toolframe_sdk import __version__ as SDK_VERSION
 from toolframe_sdk.tracing import tracing_requested
 
 from . import __version__ as CORE_VERSION
 from .config import atomic_write
+from .plugin_settings import effective_config
 from .process import WorkerProcess, child_environment
 
 IGNORED = {
@@ -968,14 +968,9 @@ class Packages:
                     "identity_mismatch",
                     "Worker definition/protocol does not match the installed entrypoint",
                 )
-            try:
-                validate(definition.config_schema, config)
-            except Exception as error:
-                raise PluginError(
-                    "config_invalid",
-                    "Configuration does not match the plugin schema",
-                    {"path": list(getattr(error, "absolute_path", ()))},
-                ) from error
+            config = effective_config(
+                identifier, definition.config_schema, config, os.environ
+            )
         finally:
             try:
                 await worker.close(activated=False)

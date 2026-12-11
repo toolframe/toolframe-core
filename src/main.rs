@@ -42,8 +42,18 @@ fn python_request(os: &str, architecture: &str) -> Result<String> {
     Ok(format!("cpython-3.14.7-{os}-{architecture}-{libc}"))
 }
 
-fn bootstrap_command(path: &std::path::Path) -> Command {
+fn without_plugin_settings(path: &std::path::Path) -> Command {
     let mut command = Command::new(path);
+    for (key, _) in env::vars_os() {
+        if key.to_string_lossy().starts_with("TOOLFRAME_PLUGIN__") {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
+fn bootstrap_command(path: &std::path::Path) -> Command {
+    let mut command = without_plugin_settings(path);
     for (key, _) in env::vars_os() {
         let name = key.to_string_lossy();
         if name.starts_with("OTEL_")

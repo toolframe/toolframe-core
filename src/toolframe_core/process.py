@@ -11,15 +11,19 @@ from collections import deque
 from toolframe_sdk import MAX_FRAME_BYTES, PluginError
 from toolframe_sdk.rpc import RpcPeer
 
+from .plugin_settings import PREFIX, private_environment, reserved_config_key
+from .redaction import REDACTED, redact
+
 
 def child_environment():
-    """Build/preflight environments exclude Core and telemetry credentials."""
+    """Build and preflight processes receive no plugin-scoped or telemetry settings."""
     return {
         key: value
         for key, value in os.environ.items()
         if key not in ("PYTHONPATH", "PYTHONHOME")
-        and not key.startswith(("TOOLFRAME_CORE_", "TOOLFRAME_LOGGING_"))
-        and not key.startswith("OTEL_")
+        and not key.startswith(
+            ("TOOLFRAME_CORE_", "TOOLFRAME_LOGGING_", PREFIX, "OTEL_")
+        )
         and key not in {"TOOLFRAME_TRACING_ENABLED", "TOOLFRAME_LOGS_LEVEL"}
     }
 
@@ -34,6 +38,7 @@ class WorkerProcess:
         service_log=None,
         tracing=None,
         trace_attributes=None,
+        private_values=frozenset(),
     ):
         self.process = process
         self.expected_exit = False
@@ -41,6 +46,7 @@ class WorkerProcess:
         self.log_callback = log_callback
         self.service_log = service_log
         self.framed_logs = False
+        self.private_values = private_values
         self.trace_attributes = trace_attributes or {}
         self.peer = RpcPeer(
             process.stdout,
@@ -70,10 +76,13 @@ class WorkerProcess:
         log_callback=None,
         service_log=None,
         host_token=None,
+        plugin_id=None,
         tracing=None,
         trace_attributes=None,
     ):
         environment = child_environment()
+        private = private_environment(plugin_id, os.environ) if plugin_id else {}
+        environment.update(private)
         if tracing:
             environment.update(
                 tracing.child_environment(
@@ -104,6 +113,7 @@ class WorkerProcess:
             service_log=service_log,
             tracing=tracing,
             trace_attributes=trace_attributes,
+            private_values=frozenset(value for value in private.values() if value),
         )
 
     @property
@@ -131,6 +141,8 @@ class WorkerProcess:
     def _log_line(self, buffer, truncated):
         line = buffer.decode(errors="replace")
         tail = buffer.removeprefix(b"\x1e")[-4096:].decode(errors="replace")
+        if self.private_values:
+            tail = redact(tail, self.private_values, field="lines")
         self.logs.append(tail)
         if self.log_callback:
             self.log_callback(tail)
@@ -140,18 +152,42 @@ class WorkerProcess:
                 self.trace_attributes["toolframe.plugin.generation"],
                 "… " + line if truncated else line,
                 self.framed_logs,
+                private_values=self.private_values,
             )
 
     async def request(self, method, params=None, *, timeout=30):
-        if method != "runtime.describe":
-            return await self.peer.request(method, params, timeout=timeout)
-        params = {**(params or {}), "logging": self.trace_attributes}
-        if self.peer.tracing:
-            params["tracing"] = self.trace_attributes
-        if self.service_log:
-            params["local_logging"] = {"debug": self.service_log.worker_debug}
-        result = await self.peer.request(method, params, timeout=timeout)
-        self.framed_logs = result.get("framed_logs") is True
+        if method == "runtime.describe":
+            params = {**(params or {}), "logging": self.trace_attributes}
+            if self.peer.tracing:
+                params["tracing"] = self.trace_attributes
+            if self.service_log:
+                params["local_logging"] = {"debug": self.service_log.worker_debug}
+        try:
+            result = await self.peer.request(method, params, timeout=timeout)
+        except PluginError as error:
+            if not self.private_values:
+                raise
+            safe = redact(error.as_dict(), self.private_values)
+            raise PluginError(error.code, safe["message"], safe["details"]) from None
+        if method == "runtime.describe":
+            self.framed_logs = result.get("framed_logs") is True
+        elif self.private_values and method in {"runtime.activate", "runtime.health"}:
+            # A profile can itself be named "ready" or match a plugin ID. Mask
+            # diagnostic text before journaling while preserving control fields.
+            for key in result:
+                if reserved_config_key(key):
+                    result[key] = REDACTED
+                elif key in {
+                    "message",
+                    "error",
+                    "errors",
+                    "reason",
+                    "details",
+                    "traceback",
+                }:
+                    result[key] = redact(
+                        result[key], self.private_values, field="message"
+                    )
         return result
 
     async def close(self, timeout=10, *, activated=True, allow_exited=False):
@@ -232,7 +268,11 @@ async def stop_group(pid):
 
 async def process_inventory():
     process = await asyncio.create_subprocess_exec(
-        "ps", "-axo", "pid=,pgid=,command=", stdout=asyncio.subprocess.PIPE
+        "ps",
+        "-axo",
+        "pid=,pgid=,command=",
+        env=child_environment(),
+        stdout=asyncio.subprocess.PIPE,
     )
     output, _ = await process.communicate()
     return {
