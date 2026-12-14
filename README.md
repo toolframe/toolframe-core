@@ -14,6 +14,8 @@
 Build local apps from Python plugins, with web pages, dashboards and MCP tools.
 Update plugins while keeping their data.
 
+[Toolframe Docs](https://toolframe.github.io/toolframe-docs/) · [Run your first app](https://toolframe.github.io/toolframe-docs/core/quick-start/)
+
 ## Quick start
 
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) installed,
