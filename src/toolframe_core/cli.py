@@ -103,6 +103,31 @@ def parser():
         help="Show application readiness and plugin diagnoses",
     )
 
+    cache = commands.add_parser("cache", help="Manage download and Web build caches")
+    _add_json_option(cache)
+    cache_commands = cache.add_subparsers(dest="action", required=True)
+    clean = cache_commands.add_parser(
+        "clean",
+        help="Preview or clear selected caches",
+        description="Preview both application caches by default. Stop Core before applying.",
+        allow_abbrev=False,
+    )
+    _add_json_option(clean)
+    selection = clean.add_mutually_exclusive_group()
+    selection.add_argument(
+        "target", nargs="?", choices=("uv", "web"), help="Select one application cache"
+    )
+    selection.add_argument(
+        "--shared-uv",
+        action="store_true",
+        help="Select only the shared uv cache, including other projects and uvx",
+    )
+    clean.add_argument(
+        "--apply",
+        action="store_true",
+        help="Clear the selected caches after checking for use",
+    )
+
     open_command = commands.add_parser("open")
     _add_json_option(open_command)
 
@@ -611,6 +636,20 @@ def _install_skill(arguments, home, *, upgrade_only=False):
 
 
 def run(arguments):
+    if arguments.command == "cache":
+        from .cache import clean, describe
+
+        report = clean(
+            arguments.home,
+            "shared-uv" if arguments.shared_uv else arguments.target,
+            apply=arguments.apply,
+        )
+        if getattr(arguments, "json", False):
+            _emit_json(report)
+        else:
+            print(describe(report))
+        return 4 if any(t["status"] == "blocked" for t in report["targets"]) else 0
+
     if arguments.command == "state":
         from .state_admin import run as state_run
 

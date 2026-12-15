@@ -117,6 +117,49 @@ missing or invalid. The CLI marks that application not ready while keeping
 management recovery available; repair the selected configuration before applying
 changes. It does not silently choose a different application.
 
+## Clear download and Web build caches
+
+Run `toolframe cache clean` from the application home to preview paths, estimated
+sizes and skipped targets. Use `--home PATH` to select another application.
+Preview works while Core is running. To clear the listed entries, stop Core,
+let builds finish, then repeat the command with `--apply`.
+
+```sh
+toolframe --home ./my-app cache clean
+toolframe --home ./my-app cache clean --apply
+```
+
+| Selection | Scope |
+| --- | --- |
+| `cache clean` | Both application caches below |
+| `cache clean uv` | The application's dedicated `.toolframe/uv-cache` |
+| `cache clean web` | Web downloads and generated Tailwind files under `.toolframe/authoring/prepare-cache` and the older `.toolframe/web-build-cache` |
+| `cache clean --shared-uv` | Only the shared cache reported by the selected uv executable |
+
+Most native installations share uv downloads with other projects. If the
+application has no dedicated cache, the application command skips uv and shows
+the configured path. It leaves download locations unchanged. The
+[official container](container.md#data-permissions-and-upgrades) uses a dedicated
+cache by default.
+
+Preview `toolframe cache clean --shared-uv` separately. Check the path before
+adding `--apply`. This clears cached packages and temporary `uvx` environments
+for **all projects sharing that directory**. The command respects `UV_CACHE_DIR`
+and refuses application-owned paths in shared mode. It cannot be combined with
+`uv` or `web`. Avoid clearing caches used by symlink installations. Toolframe
+checks its own environments but cannot discover every other project's links.
+
+Cleanup preserves the uv executable, Python and installed plugin environments,
+retained wheels, sealed Web assets, configuration, credentials and application
+data. Future installs, updates or builds may need network access. Reported sizes
+are estimates because files may share disk blocks.
+
+Use `--json` with either mode for a report containing `mode`, `targets` and
+`warnings`. Each target includes its path, kind, status, estimated bytes and
+any reason for skipping it. A busy application, a build in progress, an
+unavailable uv lock or an unsafe cache layout blocks cleanup and returns exit
+code 4. The command never stops processes or forces a lock.
+
 ## Composition and local development
 
 `toolframe.toml` holds the desired configuration. `toolframe.lock` records exact
