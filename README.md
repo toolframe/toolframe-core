@@ -64,6 +64,7 @@ presentation are separate plugins you choose for your application.
 | --- | --- |
 | Choose a recipe or control versions | [Application recipes](docs/application-templates.md) |
 | Install, update or reload plugins | [Operator guide](docs/operations.md) |
+| Preview and clear download or Web build caches | [Cache cleanup](docs/operations.md#clear-download-and-web-build-caches) |
 | Choose where data lives | [SQL](docs/sql-storage.md) · [Files](docs/object-storage.md) |
 | Set up access | [Dashboard](docs/authentication.md) · [MCP](docs/mcp-authentication.md) · [OIDC](docs/oidc-authentication.md) |
 | Deploy an application | [Docker](docs/container.md) · [PostgreSQL Core state](docs/postgresql-state.md) |

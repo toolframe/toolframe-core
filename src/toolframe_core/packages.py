@@ -18,6 +18,7 @@ import tempfile
 import tomllib
 import urllib.parse
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -252,6 +253,38 @@ def pin_candidate(candidate, requirement):
     return candidate
 
 
+def uv_executable():
+    configured = os.environ.get("TOOLFRAME_UV")
+    executable = shutil.which(configured if configured is not None else "uv")
+    if not executable:
+        raise PluginError(
+            "uv_missing",
+            f"Configured uv executable is unavailable: {configured}"
+            if configured is not None
+            else "The launcher or PATH must provide uv",
+        )
+    return str(Path(executable).resolve())
+
+
+@contextmanager
+def cache_lock(root, *, exclusive=False):
+    """Standalone builds share the application directory lock with other builds."""
+    import fcntl
+
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise PluginError(
+                "cache_in_use", "An application build or cache cleanup is in progress"
+            ) from error
+        yield
+    finally:
+        os.close(fd)
+
+
 class Packages:
     def __init__(self, home, settings):
         self.home, self.settings = Path(home).resolve(), settings
@@ -259,16 +292,7 @@ class Packages:
         self.root = self.home / ".toolframe"
         for name in ("sources", "artifacts", "environments", "tmp"):
             (self.root / name).mkdir(parents=True, exist_ok=True)
-        configured_uv = os.environ.get("TOOLFRAME_UV")
-        self.uv = shutil.which(configured_uv if configured_uv is not None else "uv")
-        if not self.uv:
-            raise PluginError(
-                "uv_missing",
-                f"Configured uv executable is unavailable: {configured_uv}"
-                if configured_uv is not None
-                else "The launcher or PATH must provide uv",
-            )
-        self.uv = str(Path(self.uv).resolve())
+        self.uv = uv_executable()
 
     def flags(self):
         result = ["--index-url", self.settings.index_url]
@@ -529,6 +553,11 @@ class Packages:
         return wheels[0]
 
     async def capture(self, source, *, authoring=False):
+        # CLI builds can run without a host. Cover provider preparation and uv build.
+        with cache_lock(self.root):
+            return await self._capture(source, authoring=authoring)
+
+    async def _capture(self, source, *, authoring):
         if authoring and (
             source.startswith("git+")
             or (
