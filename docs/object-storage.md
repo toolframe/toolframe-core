@@ -42,7 +42,7 @@ scopes. It uses the same business service through the authenticated service API:
 The storage service itself is never a visitor-facing API. Dashboard media stays
 behind Core's existing access policy; no public file route is added.
 
-For S3 0.3.0 with Core 0.9.0, create a private bucket and configure its name,
+For S3 0.3.0 with Core 0.9.1, create a private bucket and configure its name,
 endpoint, region and optional prefix before enabling the plugin. For example, set
 `TOOLFRAME_PLUGIN__OBJECT_STORE_S3__BUCKET` to select the bucket and
 `TOOLFRAME_PLUGIN__OBJECT_STORE_S3__AWS_PROFILE` to select its private AWS
