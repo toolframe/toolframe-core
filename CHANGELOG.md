@@ -2,6 +2,26 @@
 
 For installation and platform support, see the [README](README.md).
 
+## v0.9.1 — 2026-12-15
+
+### Added
+
+- Run `toolframe cache clean` to preview the application's uv and Web build
+  caches, including paths, estimated sizes and reasons for skipping entries.
+- Select `uv` or `web` to narrow the preview, or use `--shared-uv` separately
+  to inspect the cache shared by other projects and `uvx`.
+- Add `--apply` to clear the selected caches or `--json` to get a report
+  for scripts.
+
+### Upgrade notes
+
+- Upgrade the launcher and Core together to 0.9.1.
+- Stop Core and let builds finish before clearing application caches.
+  Future installs or builds may need network access.
+
+[Cache cleanup guide](https://github.com/toolframe/toolframe-core/blob/v0.9.1/docs/operations.md#clear-download-and-web-build-caches)
+· [Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.9.0...v0.9.1)
+
 ## v0.9.0 — 2026-12-11
 
 ### Added
