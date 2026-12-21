@@ -31,7 +31,7 @@ COPY --from=uv-builder /src/uv/LICENSE-APACHE /src/uv/LICENSE-MIT /licenses/
 # CI can supply a verified first-party package index for this build step.
 FROM scratch AS ci-dependency-index
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 ARG TARGETARCH
 ARG TOOLFRAME_VERSION=0.9.1
 ARG TOOLFRAME_REVISION

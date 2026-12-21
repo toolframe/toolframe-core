@@ -2,6 +2,18 @@
 
 For installation and platform support, see the [README](README.md).
 
+## Unreleased
+
+### Security
+
+- The standard Linux image includes Debian's [fix for CVE-2026-150246](https://security-tracker.debian.org/tracker/DSA-6714-1) in `login.defs` and `passwd` on amd64 and arm64.
+
+### Upgrade notes
+
+- Once the updated image is published, back up your application and recreate the standard container with its existing `/data` volume.
+
+[Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.9.1...main)
+
 ## v0.9.1 — 2026-12-15
 
 ### Added
