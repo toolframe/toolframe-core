@@ -1,9 +1,12 @@
 """Release validation accepts the architecture names used by launcher CI."""
 
 import importlib.util
+import io
 import json
 import sys
+import urllib.error
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -48,8 +51,6 @@ def test_missing_binary_preserves_failure_evidence_for_each_architecture(
 
 
 def test_ready_application_can_still_be_activating_an_enabled_plugin(monkeypatch):
-    from unittest.mock import Mock
-
     def ready(active):
         return {
             "application": "ready",
@@ -80,3 +81,57 @@ def test_ready_application_can_still_be_activating_an_enabled_plugin(monkeypatch
         verifier.wait_for_activation(
             lambda: starting, {"auth", "dashboard"}, server, "server.log", timeout=0
         )
+
+
+def unavailable(code):
+    body = json.dumps({"error": {"code": code}}).encode()
+    return urllib.error.HTTPError("http://localhost/", 503, code, {}, io.BytesIO(body))
+
+
+@pytest.mark.parametrize("code", ["dependency_unavailable", "plugin_reloading"])
+def test_release_checks_service_admission_before_a_single_write(monkeypatch, code):
+    monkeypatch.setattr(verifier.time, "sleep", lambda _: None)
+    entry = {"value": -2.5}
+    request = Mock(
+        side_effect=[
+            unavailable(code),
+            {"count": 0},
+            {"version": 1},
+            {"count": 1, "entries": [entry]},
+        ]
+    )
+    assert verifier.verify_entry_service(request, offline=False) == entry
+    assert [c.args[0].split("/")[-1] for c in request.call_args_list] == [
+        "list_entries",
+        "list_entries",
+        "create_entry",
+        "list_entries",
+    ]
+
+
+def test_release_never_retries_a_failed_write():
+    request = Mock(side_effect=[{"count": 0}, unavailable("dependency_unavailable")])
+    with pytest.raises(urllib.error.HTTPError):
+        verifier.verify_entry_service(request, offline=False)
+    assert request.call_count == 2
+
+
+def test_release_fails_on_unrelated_or_persistent_service_errors():
+    with pytest.raises(urllib.error.HTTPError):
+        verifier.verify_entry_service(
+            Mock(side_effect=unavailable("peer_closed")), offline=False
+        )
+    with pytest.raises(TimeoutError, match="dependency_unavailable"):
+        verifier.verify_entry_service(
+            Mock(side_effect=unavailable("dependency_unavailable")),
+            offline=False,
+            timeout=0,
+        )
+
+
+def test_offline_release_reads_the_existing_entry_without_writing():
+    entry = {"value": -2.5}
+    request = Mock(return_value={"count": 1, "entries": [entry]})
+    assert verifier.verify_entry_service(request, offline=True) == entry
+    request.assert_called_once()
+    assert request.call_args.args[0].endswith("/list_entries")
