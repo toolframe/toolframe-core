@@ -9,7 +9,7 @@ import pytest
 import tomlkit
 from dependencies import source as dependency_source
 from dependencies import wheelhouse
-from test_host import fixture_source, host, operate  # noqa: F401
+from test_host import fixture_source, held_echo, host, operate  # noqa: F401
 from toolframe_sdk import PluginError
 
 from toolframe_core.api import create_app
@@ -510,26 +510,22 @@ async def test_resume_barrier_never_admits_a_partial_cohort(host):
 async def test_cancel_during_drain_retains_generation_and_does_not_cancel_admitted_call(
     host, tmp_path
 ):
-    source = fixture_source(tmp_path, "alpha")
-    assert (await operate(host, "add", source=str(source), enable=True))[
-        "status"
-    ] == "succeeded"
-    old = host.runtimes["alpha"].generation
-    call = asyncio.create_task(
-        host.call_service("alpha", "alpha.service", "echo", {"delay": 2})
-    )
-    await until(lambda: bool(host.roots))
-    operation = await host.submit("reload", {"id": "alpha"})
+    async with held_echo(host, tmp_path) as call:
+        old = host.runtimes["alpha"].generation
+        operation = await host.submit("reload", {"id": "alpha"})
 
-    async def is_draining():
-        return (await host.state.operation(operation["id"]))["phase"] == "draining"
+        async def is_draining():
+            return (await host.state.operation(operation["id"]))["phase"] == "draining"
 
-    await until(is_draining)
-    host.cancellations.add(operation["id"])
-    host.changed.set()
-    result = await host.wait_operation(operation["id"])
-    assert result["status"] == "cancelled", result
-    assert host.runtimes["alpha"].generation == old and host.runtimes["alpha"].admitted
+        await until(is_draining)
+        host.cancellations.add(operation["id"])
+        host.changed.set()
+        result = await host.wait_operation(operation["id"])
+        assert result["status"] == "cancelled", result
+        assert (
+            host.runtimes["alpha"].generation == old and host.runtimes["alpha"].admitted
+        )
+        assert not call.done()
     assert await call == {"version": "old"}
 
 
