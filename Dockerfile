@@ -24,10 +24,12 @@ RUN apt-get update \
     && install -d -o 65532 -g 65532 /data /opt/toolframe
 COPY --from=upstream-uv /uv /usr/local/bin/uv
 # The upstream binary image omits the license files. Pin them to the release commit.
-ADD --checksum=sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 --chmod=0644 \
+ADD --checksum=sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 \
     https://raw.githubusercontent.com/astral-sh/uv/d5cdcc6f2ac75ce6eeb897bfa179389fd42a7dbe/LICENSE-APACHE /usr/share/doc/uv/LICENSE-APACHE
-ADD --checksum=sha256:1cc45f0d9906624c92d834f7890c75f1f6fc6e5216743a8a26cb089dd0ca72b3 --chmod=0644 \
+ADD --checksum=sha256:1cc45f0d9906624c92d834f7890c75f1f6fc6e5216743a8a26cb089dd0ca72b3 \
     https://raw.githubusercontent.com/astral-sh/uv/d5cdcc6f2ac75ce6eeb897bfa179389fd42a7dbe/LICENSE-MIT /usr/share/doc/uv/LICENSE-MIT
+RUN chmod 0755 /usr/share/doc/uv \
+    && chmod 0644 /usr/share/doc/uv/LICENSE-APACHE /usr/share/doc/uv/LICENSE-MIT
 # prepare-container.py verifies the release checksums before staging these files.
 COPY build/container/${TARGETARCH}/toolframe /usr/local/bin/toolframe
 COPY build/container/${TARGETARCH}/LICENSE build/container/${TARGETARCH}/NOTICE /usr/share/doc/toolframe/
