@@ -234,4 +234,3 @@ jobs:
       publish: true
       release_artifacts: true
       full_acceptance: true
-      rebuild_uv: ${{ inputs.rebuild }}

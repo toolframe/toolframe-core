@@ -78,8 +78,8 @@ group before the catch-all; exclusions would restore individual branch names.
 
 Python 3.14.7, uv 0.12.8, Rust 1.94.1 and Maturin 1.14.1 are the build pins.
 Native launcher acceptance uses uv 0.13.7, matching the managed runtime
-download. Container CI builds and verifies [its own uv binary](container.md#security-checks-and-updates)
-on each supported Linux architecture.
+download. Both Linux image variants use the same [official prebuilt uv
+binary](container.md#security-checks-and-updates) for each architecture.
 Third-party actions use full commit IDs. Runtime uv compatibility is a separate
 contract in [runtime preparation](runtime.md).
 

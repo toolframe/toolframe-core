@@ -11,6 +11,7 @@ For installation and platform support, see the [README](README.md).
 
 ### Changed
 
+- Standard and Distroless images use Astral's official prebuilt uv binary on amd64 and arm64.
 - Release workflows verify that the version tag belongs to `main` before publishing Python packages or container images.
 
 ### Security
@@ -19,7 +20,7 @@ For installation and platform support, see the [README](README.md).
 
 ### Upgrade notes
 
-- Once the updated image is published, back up your application and recreate the standard container with its existing `/data` volume.
+- Once updated images are published, back up your application and recreate the container with its existing `/data` volume.
 
 [Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.9.1...main)
 

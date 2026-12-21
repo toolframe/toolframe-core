@@ -1,32 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS uv-builder
-ARG TARGETARCH
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential cmake git pkg-config python3 \
-    && rm -rf /var/lib/apt/lists/*
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo install --locked --version 0.7.8 cargo-auditable
-
-# uv 0.13.13, with the reqsign upgrade required for rsa 0.10.0.
-ADD --checksum=sha256:ec4663f2ec231ceac1d119093a5250d3652d7ae274b66f6e4231304f844b440b \
-    https://codeload.github.com/astral-sh/uv/tar.gz/f213d1e48907decaf429002021f5f8a0c282c074 /tmp/uv.tar.gz
-WORKDIR /src/uv
-RUN tar -xzf /tmp/uv.tar.gz --strip-components=1
-COPY containers/uv-rsa.patch /tmp/uv-rsa.patch
-RUN git apply /tmp/uv-rsa.patch
-ENV CARGO_PROFILE_RELEASE_LTO=false \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo auditable build --locked --release --package uv --bin uv \
-    && install -D -m 0755 target/release/uv /out/uv \
-    && cargo test --locked --release --package uv-auth --lib credentials::tests \
-    && rm -rf target
-COPY containers/verify-uv.py /tmp/verify-uv.py
-RUN /out/uv --version && python3 /tmp/verify-uv.py /out/uv "$TARGETARCH"
-
-FROM scratch AS container-uv
-COPY --from=uv-builder /out/uv /uv
-COPY --from=uv-builder /src/uv/LICENSE-APACHE /src/uv/LICENSE-MIT /licenses/
+FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS upstream-uv
 
 # CI can supply a verified first-party package index for this build step.
 FROM scratch AS ci-dependency-index
@@ -49,8 +22,12 @@ RUN apt-get update \
     && groupadd --gid 65532 nonroot \
     && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/nonroot nonroot \
     && install -d -o 65532 -g 65532 /data /opt/toolframe
-COPY --from=container-uv --chmod=0755 /uv /usr/local/bin/uv
-COPY --from=container-uv /licenses/ /usr/share/doc/uv/
+COPY --from=upstream-uv /uv /usr/local/bin/uv
+# The upstream binary image omits the license files. Pin them to the release commit.
+ADD --checksum=sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 --chmod=0644 \
+    https://raw.githubusercontent.com/astral-sh/uv/d5cdcc6f2ac75ce6eeb897bfa179389fd42a7dbe/LICENSE-APACHE /usr/share/doc/uv/LICENSE-APACHE
+ADD --checksum=sha256:1cc45f0d9906624c92d834f7890c75f1f6fc6e5216743a8a26cb089dd0ca72b3 --chmod=0644 \
+    https://raw.githubusercontent.com/astral-sh/uv/d5cdcc6f2ac75ce6eeb897bfa179389fd42a7dbe/LICENSE-MIT /usr/share/doc/uv/LICENSE-MIT
 # prepare-container.py verifies the release checksums before staging these files.
 COPY build/container/${TARGETARCH}/toolframe /usr/local/bin/toolframe
 COPY build/container/${TARGETARCH}/LICENSE build/container/${TARGETARCH}/NOTICE /usr/share/doc/toolframe/
