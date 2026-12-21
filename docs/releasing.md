@@ -57,8 +57,11 @@ Environment reviewers and release-tag protections can restrict who releases.
 `ci.yml` validates Core's wheel/sdist, real PostgreSQL integration and native
 launcher wheels on four platforms. Publication is manual: select tag `v0.9.1`
 for `publish.yml` to publish to PyPI.
-The tag must match both Python and Cargo versions. Branches and mismatched tags
-fail before validation.
+After CI succeeds on `main`, tag the merged commit. The tag must match both
+Python and Cargo versions. Before validation, the workflow checks that the
+checkout matches the tag and that its commit is in the history of `origin/main`.
+This also applies when rebuilding from source. Missing refs or shallow history
+stop publication.
 
 Each platform also installs the published Toolframe 0.8.0 baseline. That launcher
 creates its own application, plugin lock and business data using its historical

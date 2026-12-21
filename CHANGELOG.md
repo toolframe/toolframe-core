@@ -4,6 +4,10 @@ For installation and platform support, see the [README](README.md).
 
 ## Unreleased
 
+### Changed
+
+- Release workflows verify that the version tag belongs to `main` before publishing Python packages or container images.
+
 ### Security
 
 - The standard Linux image includes Debian's [fix for CVE-2026-150246](https://security-tracker.debian.org/tracker/DSA-6714-1) in `login.defs` and `passwd` on amd64 and arm64.

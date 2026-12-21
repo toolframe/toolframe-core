@@ -269,7 +269,10 @@ requires container verification and security checks for changes that build image
 To rebuild the images for a published release, run the **Container images**
 workflow on its release tag. To include base-image updates merged since that
 release, select `main` while it still declares the published version and its
-uv pin is compatible with the released launcher. A tag run or a request to
+uv pin is compatible with the released launcher. Publication requires the
+release tag to point to a commit on `main`. A refresh from `main` also checks
+that the build commit contains that tag and belongs to `main` before logging
+in to GHCR. A tag run or a request to
 publish downloads `dependency-selection.json` from that version's GitHub Release,
 verifies its attestation and the public Core wheel's attestation against the
 release tag commit, and restores the recorded PyPI files by SHA-256. A manual
