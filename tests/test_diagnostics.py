@@ -9,7 +9,7 @@ from toolframe_sdk import (
     ServiceSpec,
 )
 
-from toolframe_core.diagnostics import dependency_snapshot
+from toolframe_core.diagnostics import dependency_snapshot, diagnose_plugins
 from toolframe_core.graph import Graph
 
 
@@ -262,8 +262,6 @@ def test_mcp_restart_only_on_descriptor_removal_and_docs_refresh_without_restart
 
 
 def test_diagnoses_use_observed_graph_and_freshness():
-    from toolframe_core.diagnostics import diagnose_plugins
-
     known = {
         "sql": candidate("sql", provider="sql"),
         "app": candidate(
@@ -274,12 +272,14 @@ def test_diagnoses_use_observed_graph_and_freshness():
             },
         ),
     }
-    graph = Graph({"app": known["app"]}, {})
+    bindings = {"app/db": "sql"}
+    graph = Graph({"app": known["app"]}, bindings)
     rows = [
         row("app", healthy=False, state="blocked"),
         row("sql", enabled=False, healthy=False),
     ]
-    report = snapshot(graph, known=known, rows=rows)
+    report = snapshot(graph, known=known, rows=rows, bindings=bindings)
+    before = deepcopy(report)
     observations = [
         {
             "id": "app",
@@ -312,10 +312,73 @@ def test_diagnoses_use_observed_graph_and_freshness():
         "optional_service_missing",
         "stale_health",
     }
-    assert (
-        diagnoses["missing_required_service"]["evidence"]["target_state"] == "disabled"
-    )
+    assert report == before
+    assert diagnoses["missing_required_service"]["evidence"] == {
+        "alias": "db",
+        "service": "sql.service v1",
+        "service_id": "sql.service",
+        "version": 1,
+        "requirement": "required",
+        "target": "sql",
+        "target_plugin_id": "sql",
+        "target_state": "disabled",
+        "resolution": "disabled",
+        "explicit_binding": "sql",
+    }
     assert "sql" in diagnoses["missing_required_service"]["next_step"]
     assert diagnoses["optional_service_missing"]["plugin_id"] == "app"
-    assert diagnoses["stale_health"]["evidence"] == {"observed_at": 10.5}
+    optional = diagnoses["optional_service_missing"]["evidence"]
+    assert optional["resolution"] == "missing"
+    assert optional["target_plugin_id"] is None
+    assert diagnoses["stale_health"]["evidence"] == {
+        "observed_at": 10.5,
+        "health_fresh": False,
+    }
     assert "never-publish-this" not in str(diagnoses)
+
+
+def test_ambiguous_or_inactive_requirements_do_not_guess_a_supplier():
+    first, second = candidate("first"), candidate("second")
+    second["definition"]["services"] = first["definition"]["services"]
+    app = candidate("app", requires={"db": Requirement(service="first.service")})
+    known = {"app": app, "first": first, "second": second}
+    rows = [row("app"), row("first", enabled=False), row("second", enabled=False)]
+    report = snapshot(Graph({"app": app}, {}), known=known, rows=rows)
+    (diagnosis,) = diagnose_plugins(report, [])
+    assert diagnosis["evidence"]["resolution"] == "ambiguous"
+    assert diagnosis["evidence"]["target_plugin_id"] is None
+    assert "app/db" in diagnosis["next_step"]
+    assert diagnose_plugins(snapshot(Graph({}, {}), known=known), []) == []
+
+
+def test_service_diagnoses_distinguish_stopped_and_removed_suppliers():
+    app = candidate("app", requires={"db": Requirement(service="sql.service")})
+    known = {"app": app, "sql": candidate("sql")}
+    graph = Graph({"app": app}, {})
+    for state, changes in (
+        ("stopped", {"stopped_override": True}),
+        ("removed", {"desired": {"installed": False}}),
+    ):
+        report = snapshot(
+            graph, known=known, rows=[row("app"), {**row("sql"), **changes}]
+        )
+        (diagnosis,) = diagnose_plugins(report, [])
+        assert diagnosis["evidence"]["resolution"] == state
+        assert diagnosis["evidence"]["target_plugin_id"] == "sql"
+        assert state in diagnosis["summary"]
+    bindings = {"app/db": "never-publish-this"}
+    report = snapshot(Graph({"app": app}, bindings), known=known, bindings=bindings)
+    assert "never-publish-this" not in str(report)
+
+
+def test_forward_repair_only_names_known_owners_and_excludes_record_contents():
+    report = snapshot(Graph({"app": candidate("app")}, {}))
+    event = {"owner": "app", "target": "never-publish-this"}
+    for record in (event, {"schemas": [event, event]}):
+        (diagnosis,) = diagnose_plugins(report, [], forward_repair=record)
+        assert diagnosis["code"] == "forward_repair_required"
+        assert diagnosis["plugin_id"] == "app"
+        assert diagnosis["evidence"] == {"repair_required": True}
+        assert "never-publish-this" not in str(diagnosis)
+    (diagnosis,) = diagnose_plugins(report, [], forward_repair={"owner": "unknown"})
+    assert diagnosis["plugin_id"] is None

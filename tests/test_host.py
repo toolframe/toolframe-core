@@ -217,8 +217,13 @@ async def test_missing_dependency_is_visible_and_recovers_when_provider_added(
     source = fixture_source(tmp_path, "consumer", dependency="alpha")
     result = await operate(host, "add", id="consumer", source=str(source), enable=True)
     assert result["status"] == "succeeded", result
-    assert (await host.status())["plugins"][0]["blocked_by"] == ["alpha.service"]
-    report = (await host.status())["dependency_graph"]
+    status = await host.status()
+    assert status["plugins"][0]["blocked_by"] == ["alpha.service"]
+    assert status["plugins"][0]["health_observed_at"] is None
+    (diagnosis,) = status["diagnoses"]
+    assert diagnosis["code"] == "missing_required_service"
+    assert diagnosis["plugin_id"] == "consumer"
+    report = status["dependency_graph"]
     assert report["edges"][0]["state"] == "missing"
     source = fixture_source(tmp_path, "alpha")
     result = await operate(host, "add", id="alpha", source=str(source), enable=True)
@@ -226,7 +231,10 @@ async def test_missing_dependency_is_visible_and_recovers_when_provider_added(
     assert await host.call_service("consumer", "consumer.service", "echo", {}) == {
         "version": "old"
     }
-    report = (await host.status())["dependency_graph"]
+    status = await host.status()
+    assert status["diagnoses"] == []
+    report = status["dependency_graph"]
+    assert all(item["health_observed_at"] > 0 for item in report["nodes"])
     assert report["edges"][0]["target"] == "alpha"
     assert report["edges"][0]["state"] == "resolved"
 

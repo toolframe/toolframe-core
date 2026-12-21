@@ -2802,7 +2802,7 @@ class Host:
                     "stopped_override": row["stopped"],
                     "blocked_by": self.graph.missing.get(name, []),
                     "health_observed_at": runtime.observed
-                    if runtime and runtime.observed
+                    if runtime and runtime.observed > 0
                     else None,
                     "health_fresh": bool(
                         runtime
@@ -2849,11 +2849,9 @@ class Host:
             request.enabled and not self.healthy_runtime(name)
             for name, request in self.composition.plugins.items()
         )
+        forward_repair = await self.state.meta("forward_repair")
         ready = not (
-            missing
-            or self.configuration_error
-            or self.orphans
-            or (await self.state.meta("forward_repair"))
+            missing or self.configuration_error or self.orphans or forward_repair
         )
         cordis = self.manager.snapshot()
         topology = dependency_snapshot(
@@ -2874,7 +2872,7 @@ class Host:
                 "degraded": degraded,
                 "configuration_error": self.configuration_error,
                 "orphaned_workers": self.orphans,
-                "forward_repair": (await self.state.meta("forward_repair")),
+                "forward_repair": forward_repair,
                 "stores": self.stores.describe(self.graph),
                 "host_run": self.host_run,
                 "pid": os.getpid(),
@@ -2892,6 +2890,8 @@ class Host:
                 "operations": (await self.state.operations()),
                 "cordis": cordis,
                 "dependency_graph": topology,
-                "diagnoses": diagnose_plugins(topology, plugins),
+                "diagnoses": diagnose_plugins(
+                    topology, plugins, forward_repair=forward_repair
+                ),
             }
         )
