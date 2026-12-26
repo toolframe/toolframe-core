@@ -617,11 +617,11 @@ def _inventory(home):
                     )
                 ):
                     _fail(message="A locked candidate differs from the journal")
-                for field in ("ui_environment", "web_environment"):
+                for environment_key in ("ui_environment", "web_environment"):
                     if (
                         locked
-                        and field in locked
-                        and locked[field] != candidate.get(field)
+                        and environment_key in locked
+                        and locked[environment_key] != candidate.get(environment_key)
                     ):
                         _fail(
                             message="A locked presentation environment differs from the journal"
