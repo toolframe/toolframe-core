@@ -53,6 +53,53 @@ class _Parser(argparse.ArgumentParser):
         super().error(redact(message, {key} if key else set()))
 
 
+def _add_mcp_commands(commands):
+    def add(parent, name, action=None, **kwargs):
+        command = parent.add_parser(name, **kwargs)
+        _add_json_option(command)
+        command.add_argument("--home", type=Path, default=argparse.SUPPRESS)
+        command.add_argument(
+            "--timeout",
+            type=float,
+            default=argparse.SUPPRESS,
+            help="Request deadline in seconds",
+        )
+        if action:
+            command.set_defaults(action=action)
+        return command
+
+    mcp = add(commands, "mcp", help="Query the running application's MCP endpoint")
+    mcp.set_defaults(timeout=30)
+    actions = mcp.add_subparsers(required=True)
+    add(actions, "list", "list", help="List visible tools")
+    add(actions, "describe", "describe").add_argument("name", metavar="NAME")
+    call = add(actions, "call", "call")
+    call.add_argument("name", metavar="NAME")
+    call.add_argument(
+        "--stdin", action="store_true", required=True, help="Read one JSON object"
+    )
+
+    resources = add(actions, "resource", help="List or read resources").add_subparsers(
+        required=True
+    )
+    add(resources, "list", "resources/list")
+    add(resources, "templates", "resources/templates/list")
+    add(resources, "read", "resources/read").add_argument("name", metavar="URI")
+
+    prompts = add(actions, "prompt", help="List or render prompts").add_subparsers(
+        required=True
+    )
+    add(prompts, "list", "prompts/list")
+    get = add(prompts, "get", "prompts/get")
+    get.add_argument("name", metavar="NAME")
+    get.add_argument(
+        "--stdin",
+        action="store_true",
+        required=True,
+        help="Read one JSON object with string values",
+    )
+
+
 def parser():
     result = _Parser(
         prog="toolframe",
@@ -108,28 +155,7 @@ def parser():
         help="Override the listen address for this run, e.g. 0.0.0.0 for LAN access",
     )
 
-    mcp = commands.add_parser(
-        "mcp", help="Query the running application's MCP endpoint"
-    )
-    mcp_commands = mcp.add_subparsers(dest="action", required=True)
-    for command in (
-        mcp,
-        *(mcp_commands.add_parser(name) for name in ("list", "describe", "call")),
-    ):
-        _add_json_option(command)
-        command.add_argument("--home", type=Path, default=argparse.SUPPRESS)
-        command.add_argument(
-            "--timeout",
-            type=float,
-            default=30 if command is mcp else argparse.SUPPRESS,
-            help="Request deadline in seconds",
-        )
-    mcp_commands.choices["describe"].add_argument("name", metavar="NAME")
-    call = mcp_commands.choices["call"]
-    call.add_argument("name", metavar="NAME")
-    call.add_argument(
-        "--stdin", action="store_true", required=True, help="Read one JSON object"
-    )
+    _add_mcp_commands(commands)
 
     context = commands.add_parser(
         "context", help="Inspect selected service and tool contracts"

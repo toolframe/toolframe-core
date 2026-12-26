@@ -256,6 +256,46 @@ MCP bearer keys and explicitly published HTTP APIs have separate access rules;
 llms documents remain public. See [authentication](authentication.md) and
 [MCP authentication](mcp-authentication.md).
 
+## Read MCP resources and render prompts
+
+Use the [MCP client setup](mcp-authentication.md#inspect-and-call-tools-from-the-cli)
+for the running application. These commands use its `/mcp` endpoint. For
+protected access, supply an existing key through `TOOLFRAME_MCP_KEY`. The CLI
+does not create keys or use the management token. Each command accepts
+`--timeout SECONDS` (default 30).
+
+```sh
+toolframe --home ./my-app mcp resource list --json
+toolframe --home ./my-app mcp resource templates --json
+toolframe --home ./my-app mcp prompt list --json
+```
+
+The lists collect every page visible to this identity into `resources`,
+`resourceTemplates` and `prompts`, respectively. A supported list with no
+visible entries returns an empty array. A missing capability or method,
+including an unsupported template listing, returns `mcp_unsupported` (exit 4).
+
+Use a concrete URI and the exact prompt name from your provider. For example,
+if it publishes a reading list and a discussion prompt, run
+
+```sh
+toolframe --home ./my-app mcp resource read reading://list/summary --json
+printf '%s\n' '{"topic":"space"}' | toolframe --home ./my-app mcp prompt get discuss --stdin --json
+```
+
+Expand any `uriTemplate` before calling `read`. The CLI sends that URI directly,
+even if it does not appear in `resources`. Each entry in `contents` retains its
+`uri`, optional `mimeType` and `text` or base64 `blob`.
+
+`prompt get` checks the visible prompt's arguments before rendering. Send one
+JSON object with string values, or `{}` for no arguments. Missing required
+arguments, unknown names inside the object and non-string values return
+`invalid_input` (exit 2). A successful response includes `messages` and an
+optional `description`. The CLI omits `_meta` and redacts recognized credentials.
+It sends each read or render request at most once. With `--json`, inspect
+`error.code` on stdout for rejected credentials, unavailable items or other
+runtime failures (exit 4).
+
 ## Management API and operation history
 
 Management requires direct local control, a bearer token/sign-in cookie or an

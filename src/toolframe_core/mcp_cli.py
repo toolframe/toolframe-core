@@ -47,23 +47,41 @@ def _input(stream):
     raise PluginError("invalid_input", "Supply one JSON object on standard input.")
 
 
+def _clean_text(text, secrets):
+    # Parse the original block. Matching credentials in serialized JSON can
+    # consume closing quotes and leave the rest of the document unprotected.
+    try:
+        document = json.loads(text)
+    except ValueError, RecursionError:
+        document = None
+    if isinstance(document, (dict, list)) and text not in secrets:
+        clean = _clean(document, secrets | secret_values(document))
+        return text if clean == document else json.dumps(clean, ensure_ascii=False)
+    return redact(text, secrets, field="message")
+
+
 def _clean(value, secrets):
-    # Credentials can also occur in dictionary keys. Component metadata stays
-    # with the host, even when a tool returns text alongside it.
-    if isinstance(value, dict):
-        return {
-            redact(k, secrets): _clean(v, secrets)
-            for k, v in value.items()
-            if k != "_meta"
-        }
-    if isinstance(value, list):
-        return [_clean(v, secrets) for v in value]
-    return value
+    def visit(raw, safe, field=None):
+        if field == "text" and isinstance(raw, str):
+            return _clean_text(raw, secrets)
+        if isinstance(safe, dict):
+            return {
+                redact(k, secrets): visit(raw[k], v, k)
+                for k, v in safe.items()
+                if k != "_meta"
+            }
+        if isinstance(safe, list):
+            return [visit(a, b) for a, b in zip(raw, safe, strict=True)]
+        return safe
+
+    return visit(value, redact(value, secrets))
 
 
-def _descriptor(tool, secrets):
-    wire = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
-    return _clean(redact(wire, secrets), secrets)
+def _wire(model, secrets, *, include=None):
+    wire = model.model_dump(
+        mode="json", by_alias=True, exclude_none=True, include=include
+    )
+    return _clean(wire, secrets)
 
 
 def _result(result, secrets):
@@ -87,24 +105,84 @@ def _result(result, secrets):
                 secrets.update(secret_values(json.loads(block["text"])))
             except ValueError:
                 pass
-    return _clean(redact(wire, secrets), secrets)
+    return _clean(wire, secrets)
 
 
-async def _catalog(client):
-    tools = []
+async def _catalog(client, field="tools"):
+    fetch = getattr(client, f"list_{field}")
+    items = []
     cursor = None
     seen = set()
     while True:
-        page = await client.list_tools(cursor=cursor)
-        tools.extend(page.tools)
+        page = await fetch(cursor=cursor)
+        items.extend(getattr(page, field))
         cursor = page.next_cursor
         if not cursor:
-            return tools
+            return items
         if cursor in seen:
             raise PluginError(
-                "mcp_protocol_error", "The server repeated a tool catalog cursor."
+                "mcp_protocol_error", "The server repeated a catalog cursor."
             )
         seen.add(cursor)
+
+
+def _unsupported():
+    return PluginError(
+        "mcp_unsupported", "The server does not support this MCP method."
+    )
+
+
+async def _request(client, action, name, arguments, secrets):
+    if action.startswith("resources/"):
+        if client.server_capabilities.resources is None:
+            raise _unsupported()
+        if action == "resources/read":
+            # An expanded template URI need not appear in resources/list.
+            result = await client.session.read_resource(name)
+            return _wire(result, secrets, include={"contents"})
+        if action == "resources/templates/list":
+            templates = await _catalog(client, "resource_templates")
+            return {"resourceTemplates": [_wire(t, secrets) for t in templates]}
+        resources = await _catalog(client, "resources")
+        return {"resources": [_wire(r, secrets) for r in resources]}
+
+    if action.startswith("prompts/"):
+        if client.server_capabilities.prompts is None:
+            raise _unsupported()
+        prompts = await _catalog(client, "prompts")
+        if action == "prompts/list":
+            return {"prompts": [_wire(p, secrets) for p in prompts]}
+        prompt = next((p for p in prompts if p.name == name), None)
+        if prompt is None:
+            raise PluginError(
+                "mcp_prompt_unavailable",
+                "The prompt is absent or not permitted for this MCP identity.",
+            )
+        declared = prompt.arguments or []
+        if arguments.keys() - {a.name for a in declared} or any(
+            a.required and a.name not in arguments for a in declared
+        ):
+            raise PluginError(
+                "invalid_input", "Arguments do not match the prompt contract."
+            )
+        secrets.update(secret_values(arguments))
+        result = await client.session.get_prompt(name, arguments)
+        return _wire(result, secrets, include={"description", "messages"})
+
+    tools = await _catalog(client)
+    if action == "list":
+        return {"tools": [_wire(tool, secrets) for tool in tools]}
+    tool = next((t for t in tools if t.name == name), None)
+    if tool is None:
+        raise PluginError(
+            "mcp_tool_unavailable",
+            "The tool is absent or not permitted for this MCP identity.",
+        )
+    if action == "describe":
+        return _wire(tool, secrets)
+    secrets.update(secret_values(arguments, tool.input_schema))
+    # Session methods send one request even if the peer asks for more input.
+    return _result(await client.session.call_tool(name, arguments), secrets)
 
 
 def _causes(error):
@@ -126,20 +204,19 @@ async def _exchange(url, key, action, name, arguments, timeout):
             "Install the matching toolframe-core[mcp] extra to use this command.",
         ) from None
 
-    sent = False
+    sent = None
     status = None
 
     async def check_request(request):
         nonlocal sent
         if str(request.url) != url:
             raise httpx2.RequestError("Unexpected MCP endpoint")
-        if (
-            request.method == "POST"
-            and json.loads(request.content).get("method") == "tools/call"
-        ):
-            if sent:
-                raise httpx2.RequestError("Refusing to replay tools/call")
-            sent = True
+        if request.method == "POST":
+            method = json.loads(request.content).get("method")
+            if method in {"tools/call", "resources/read", "prompts/get"}:
+                if sent:
+                    raise httpx2.RequestError("Refusing to replay an MCP request")
+                sent = method
 
     async def check_response(response):
         nonlocal status
@@ -162,22 +239,7 @@ async def _exchange(url, key, action, name, arguments, timeout):
             ) as http,
             Client(streamable_http_client(url, http_client=http), cache=None) as client,
         ):
-            tools = await _catalog(client)
-            if action == "list":
-                return {"tools": [_descriptor(tool, secrets) for tool in tools]}
-            tool = next((t for t in tools if t.name == name), None)
-            if tool is None:
-                raise PluginError(
-                    "mcp_tool_unavailable",
-                    "The tool is absent or not permitted for this MCP identity.",
-                )
-            if action == "describe":
-                return _descriptor(tool, secrets)
-            secrets.update(secret_values(arguments, tool.input_schema))
-            # The high-level call helper can repeat calls for input requests.
-            # Use one session request even if the peer asks for another round.
-            result = await client.session.call_tool(name, arguments)
-            return _result(result, secrets)
+            return await _request(client, action, name, arguments, secrets)
     except Exception as error:  # noqa: BLE001 - suppress raw SDK and transport diagnostics
         causes = list(_causes(error))
         for exc in causes:
@@ -186,6 +248,14 @@ async def _exchange(url, key, action, name, arguments, timeout):
         if status in {401, 403}:
             raise _auth_error() from None
         rpc = next((exc for exc in causes if isinstance(exc, MCPError)), None)
+        catalog_request = action.startswith(("resources/", "prompts/"))
+        if catalog_request and rpc and rpc.code == types.METHOD_NOT_FOUND:
+            raise _unsupported() from None
+        if rpc and rpc.code == -32002 and action == "resources/read":
+            raise PluginError(
+                "mcp_resource_unavailable",
+                "The resource is absent or not permitted for this MCP identity.",
+            ) from None
         if rpc and rpc.code == types.INVALID_PARAMS:
             raise PluginError(
                 "invalid_input", "The MCP server rejected the arguments."
@@ -194,16 +264,20 @@ async def _exchange(url, key, action, name, arguments, timeout):
             rpc
             and rpc.code not in {types.REQUEST_TIMEOUT, types.CONNECTION_CLOSED}
             and status == 200
-            and sent
+            and (catalog_request or sent == "tools/call")
         ):
+            if sent == "tools/call":
+                raise PluginError(
+                    "mcp_tool_failed", "The server rejected the tool call."
+                ) from None
             raise PluginError(
-                "mcp_tool_failed", "The server rejected the tool call."
+                "mcp_protocol_error", "The server rejected the MCP request."
             ) from None
         message = "Cannot complete the MCP request. Check the running application and provider."
-        if sent:
+        if sent == "tools/call":
             message = "The tool outcome is unknown. Check for committed changes before calling again."
         raise PluginError(
-            "connection_error", message, {"outcome_unknown": sent}
+            "connection_error", message, {"outcome_unknown": sent == "tools/call"}
         ) from None
 
 
@@ -213,7 +287,15 @@ def run(home, options, stdin):
         raise _auth_error()
     if not math.isfinite(options.timeout) or options.timeout <= 0:
         raise PluginError("invalid_input", "Supply a positive timeout in seconds.")
-    arguments = _input(stdin) if options.action == "call" else None
+    arguments = _input(stdin) if options.action in {"call", "prompts/get"} else None
+    if options.action == "prompts/get" and any(
+        not isinstance(value, str) for value in arguments.values()
+    ):
+        raise PluginError("invalid_input", "Prompt arguments must be JSON strings.")
+    if options.action == "resources/read" and not re.fullmatch(
+        r"[A-Za-z][A-Za-z0-9+.-]*:[^\s{}]+", options.name
+    ):
+        raise PluginError("invalid_input", "Supply a concrete resource URI.")
     url = _endpoint(home)
     # SDK transport diagnostics may contain request bodies and session headers.
     previous = logging.root.manager.disable
