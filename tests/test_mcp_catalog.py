@@ -9,10 +9,6 @@ from toolframe_sdk import PluginError, Principal
 from toolframe_core.graph import Graph
 from toolframe_core.mcp_access import McpAccess, McpRequest
 
-pytest.importorskip(
-    "toolframe_sdk.mcp", reason="Extended descriptors require SDK 0.4.4"
-)
-
 
 def candidate(*, content="html", text="Discuss {topic}", read_only=True):
     scope = "notes.read"

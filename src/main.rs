@@ -38,13 +38,15 @@ fn tracing_requested(value: Option<&str>) -> Result<bool> {
     }
 }
 
-fn core_requirement(postgres: bool, tracing: bool) -> &'static str {
-    match (postgres, tracing) {
-        (true, true) => "toolframe-core[postgres,tracing]==0.9.1",
-        (true, false) => "toolframe-core[postgres]==0.9.1",
-        (false, true) => "toolframe-core[tracing]==0.9.1",
-        (false, false) => "toolframe-core==0.9.1",
-    }
+fn core_requirement(postgres: bool, tracing: bool, mcp: bool) -> String {
+    let extras = match (postgres, tracing, mcp) {
+        (_, _, true) => "[mcp]",
+        (true, true, false) => "[postgres,tracing]",
+        (true, false, false) => "[postgres]",
+        (false, true, false) => "[tracing]",
+        (false, false, false) => "",
+    };
+    format!("toolframe-core{extras}=={}", env!("CARGO_PKG_VERSION"))
 }
 
 fn mcp_requested(arguments: &[std::ffi::OsString]) -> bool {
@@ -150,11 +152,7 @@ async fn main() -> Result<()> {
     let tracing =
         !testing && tracing_requested(env::var("TOOLFRAME_TRACING_ENABLED").ok().as_deref())?;
     let mcp = mcp_requested(&forwarded);
-    let core_requirement = if mcp {
-        concat!("toolframe-core[mcp]==", env!("CARGO_PKG_VERSION"))
-    } else {
-        core_requirement(postgres, tracing)
-    };
+    let core_requirement = core_requirement(postgres, tracing, mcp);
     fingerprint.update(core_requirement.as_bytes());
     fingerprint.update(b"bootstrap6-pypi");
     fingerprint.update(include_bytes!("../companion-wheels.txt"));
@@ -353,18 +351,21 @@ mod tests {
 
     #[test]
     fn runtime_profiles_select_only_the_requested_extras() {
-        assert_eq!(core_requirement(false, false), "toolframe-core==0.9.1");
-        assert_eq!(
-            core_requirement(false, true),
-            "toolframe-core[tracing]==0.9.1"
-        );
-        assert_eq!(
-            core_requirement(true, false),
-            "toolframe-core[postgres]==0.9.1"
-        );
-        assert_eq!(
-            core_requirement(true, true),
-            "toolframe-core[postgres,tracing]==0.9.1"
-        );
+        let version = env!("CARGO_PKG_VERSION");
+        for (postgres, tracing, package) in [
+            (false, false, "toolframe-core"),
+            (false, true, "toolframe-core[tracing]"),
+            (true, false, "toolframe-core[postgres]"),
+            (true, true, "toolframe-core[postgres,tracing]"),
+        ] {
+            assert_eq!(
+                core_requirement(postgres, tracing, false),
+                format!("{package}=={version}")
+            );
+            assert_eq!(
+                core_requirement(postgres, tracing, true),
+                format!("toolframe-core[mcp]=={version}")
+            );
+        }
     }
 }

@@ -4,12 +4,11 @@ Run `toolframe test` in a trusted plugin project to check installation, contract
 and readiness in a disposable application. No initialized app or running server
 is required. The default run skips pytest discovery and business calls.
 
-Use a Core build that lists `test` in its help. The default adapter requires
-`toolframe-testkit[pytest]==0.3.0`. If that version is unavailable on PyPI, put
-its wheel in a local directory and pass `--find-links` to the command.
+Core 0.10.0 installs `toolframe-testkit[pytest]==0.3.0` on demand as the
+default adapter. To supply local wheels, add `--find-links ../wheels`.
 
 ```sh
-toolframe test --find-links ../wheels --json
+toolframe test --json
 ```
 
 Testkit starts a private home on a loopback port, installs the local project
@@ -29,7 +28,7 @@ def test_ready(toolframe_application):
 ```
 
 ```sh
-toolframe test . --pytest tests/test_records.py::test_ready --find-links ../wheels --json
+toolframe test . --pytest tests/test_records.py::test_ready --json
 ```
 
 The fixture supplies the same running application that passed the installation

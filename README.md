@@ -58,12 +58,19 @@ For manual development, follow [plugin authoring](docs/authoring.md), or start w
 an HTML Notes app in the [Web guide](docs/web.md). Storage, authentication and
 presentation are separate plugins you choose for your application.
 
+Run `toolframe test` in the plugin project to check installation, contracts and
+readiness in a disposable app. The CLI installs the [test adapter](docs/plugin-testing.md)
+on demand.
+
 ## Guides
 
 | I want to… | Start here |
 | --- | --- |
 | Choose a recipe or control versions | [Application recipes](docs/application-templates.md) |
 | Install, update or reload plugins | [Operator guide](docs/operations.md) |
+| Inspect a running app | [Service and tool contracts](docs/dependency-graph.md#inspect-service-and-tool-contracts) · [Diagnostics](docs/operations.md#follow-a-diagnostic) |
+| Rebuild a local plugin when files change | [Watch local sources](docs/operations.md#watch-local-sources) |
+| Use the MCP client | [List and call tools](docs/mcp-authentication.md#inspect-and-call-tools-from-the-cli) · [Resources and prompts](docs/operations.md#read-mcp-resources-and-render-prompts) |
 | Preview and clear download or Web build caches | [Cache cleanup](docs/operations.md#clear-download-and-web-build-caches) |
 | Choose where data lives | [SQL](docs/sql-storage.md) · [Files](docs/object-storage.md) |
 | Set up access | [Dashboard](docs/authentication.md) · [MCP](docs/mcp-authentication.md) · [OIDC](docs/oidc-authentication.md) |
