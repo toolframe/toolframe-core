@@ -120,6 +120,52 @@ def parser():
     _add_json_option(result)
     commands = result.add_subparsers(dest="command", required=True)
 
+    test = commands.add_parser(
+        "test",
+        help="Test a trusted local plugin in a disposable application",
+        description=(
+            "Check installation, contracts and readiness without using --home. "
+            "Only an explicit --pytest selection runs user tests."
+        ),
+        allow_abbrev=False,
+        exit_on_error=False,
+    )
+    _add_json_option(test)
+    test.add_argument(
+        "source",
+        nargs="?",
+        type=Path,
+        default=Path("."),
+        help="Plugin directory or wheel (default: .)",
+    )
+    test.add_argument(
+        "--adapter",
+        metavar="SPEC",
+        help="Trusted package, package==version or local wheel (default: Toolframe Testkit)",
+    )
+    test.add_argument(
+        "--pytest",
+        action="append",
+        metavar="SELECTOR",
+        help="One test file, directory or node ID relative to the current directory",
+    )
+    test.add_argument("--timeout", type=float, default=120, metavar="SECONDS")
+    test.add_argument(
+        "--find-links",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="Local wheel directory (repeatable)",
+    )
+    test.add_argument(
+        "--output-directory",
+        type=Path,
+        default=Path("build/toolframe-testkit"),
+        metavar="DIR",
+        help="Parent directory for redacted logs",
+    )
+
     initialize = commands.add_parser("init")
     _add_json_option(initialize)
     initialize.add_argument("--name")
@@ -737,6 +783,11 @@ def _install_skill(arguments, home, *, upgrade_only=False):
 
 
 def run(arguments):
+    if arguments.command == "test":
+        from .testing import run_test
+
+        return run_test(arguments)
+
     if arguments.command == "cache":
         from .cache import clean, describe
 
@@ -1037,7 +1088,16 @@ def _emit_operation(result, arguments):
 def main(argv=None):
     try:
         cli = parser()
-        arguments = cli.parse_args(argv)
+        arguments = argparse.Namespace()
+        cli.exit_on_error = False
+        try:
+            cli.parse_args(argv, namespace=arguments)
+        except argparse.ArgumentError as error:
+            if getattr(arguments, "command", None) != "test":
+                cli.error(str(error))
+            from .testing import usage_error
+
+            return usage_error("--json" in (sys.argv[1:] if argv is None else argv))
         return run(arguments)
     except (PluginError, httpx.HTTPError, OSError, ValueError) as error:
         value = _failure_payload(error)

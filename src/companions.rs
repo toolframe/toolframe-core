@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use reqwest::{Client, Url, redirect::Policy};
 use sha2::{Digest, Sha256};
 use std::{
+    fmt::Write as _,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -18,6 +19,24 @@ struct Wheel<'a> {
     filename: &'a str,
     sha256: &'a str,
     url: &'a str,
+}
+
+pub struct Prepared {
+    pub directory: PathBuf,
+    constraints: String,
+}
+
+fn file_url(path: &Path) -> Result<Url> {
+    Url::from_file_path(std::path::absolute(path)?)
+        .map_err(|_| anyhow::anyhow!("Invalid companion path: {}", path.display()))
+}
+
+impl Prepared {
+    pub fn write_constraints(&self, environment: &Path) -> Result<Url> {
+        let path = environment.join("companion-constraints.txt");
+        fs::write(&path, &self.constraints)?;
+        file_url(&path)
+    }
 }
 
 fn parse(manifest: &str) -> Result<Vec<Wheel<'_>>> {
@@ -85,7 +104,7 @@ pub async fn prepare(
     root: &Path,
     supplied: Option<&Path>,
     offline: bool,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<Prepared>> {
     prepare_manifest(MANIFEST, root, supplied, offline).await
 }
 
@@ -94,15 +113,22 @@ async fn prepare_manifest(
     root: &Path,
     supplied: Option<&Path>,
     offline: bool,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<Prepared>> {
     let wheels = parse(manifest)?;
     if wheels.is_empty() {
         return Ok(None);
     }
     let directory = root.join("companions");
+    let mut constraints = String::new();
     for wheel in wheels {
         let parent = directory.join(wheel.sha256);
         let destination = parent.join(wheel.filename);
+        let (name, _) = wheel
+            .filename
+            .split_once('-')
+            .context("Missing wheel name")?;
+        let url = file_url(&destination)?;
+        writeln!(constraints, "{name} @ {url}#sha256={}", wheel.sha256)?;
         if verified(&destination, wheel.sha256)? {
             continue;
         }
@@ -151,7 +177,10 @@ async fn prepare_manifest(
         temporary.as_file().sync_all()?;
         temporary.persist(&destination)?;
     }
-    Ok(Some(directory))
+    Ok(Some(Prepared {
+        directory,
+        constraints,
+    }))
 }
 
 #[cfg(test)]
@@ -181,6 +210,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bootstrap_constrains_resolution_to_the_verified_wheel_even_on_cache_hits() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("private runtime");
+        let wheel = "crypto-1-py3-none-any.whl";
+        let bytes = b"verified wheel";
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        let pin = manifest(bytes);
+        fs::write(root.path().join(wheel), bytes).unwrap();
+        for supplied in [Some(root.path()), None] {
+            let prepared = prepare_manifest(&pin, &runtime, supplied, true)
+                .await
+                .unwrap()
+                .unwrap();
+            let constraints = prepared.write_constraints(&runtime).unwrap();
+            assert!(constraints.as_str().contains("private%20runtime"));
+            let path = runtime.join("companions").join(&digest).join(wheel);
+            let url = Url::from_file_path(path).unwrap();
+            assert_eq!(
+                fs::read_to_string(constraints.to_file_path().unwrap()).unwrap(),
+                format!("crypto @ {url}#sha256={digest}\n")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn offline_requires_verified_bytes_and_rechecks_the_cache() {
         let root = tempfile::tempdir().unwrap();
         let source = tempfile::tempdir().unwrap();
@@ -198,7 +252,7 @@ mod tests {
                 .is_err()
         );
         fs::write(&input, b"wheel").unwrap();
-        let directory = prepare_manifest(&pin, root.path(), Some(source.path()), true)
+        let prepared = prepare_manifest(&pin, root.path(), Some(source.path()), true)
             .await
             .unwrap()
             .unwrap();
@@ -207,7 +261,8 @@ mod tests {
                 .await
                 .is_ok()
         );
-        let cached = directory
+        let cached = prepared
+            .directory
             .join(format!("{:x}", Sha256::digest(b"wheel")))
             .join(input.file_name().unwrap());
         fs::write(cached, b"tampered").unwrap();

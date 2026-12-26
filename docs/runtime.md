@@ -4,6 +4,10 @@ The Toolframe executable prepares Python and package environments automatically.
 It reuses an installed **stable uv version `>=0.12.1,<0.14`** when available.
 This runtime range is separate from the exact build-tool versions used by CI.
 
+At startup, `toolframe serve` runs `ps -axo pid=,pgid=,command=` to identify
+workers left by a previous run. On minimal Linux systems, install a compatible
+`ps` on `PATH` before starting the app (the `procps` package on Debian).
+
 ## Selecting uv
 
 The launcher selects an executable in this order:
@@ -78,6 +82,14 @@ resolve from the application's configured index and its explicit sources.
 bootstrap and plugin preparation. Changing local wheel bytes changes the Core
 bootstrap cache key, even if package versions stay the same.
 
+The launcher selects `toolframe-core[mcp]` only for
+[`toolframe mcp`](mcp-authentication.md#inspect-and-call-tools-from-the-cli).
+This installs a client in its own environment. Entry Register uses FastMCP,
+and upgrading the launcher leaves each app's provider selection intact.
+For resources, prompts and MCP Apps, choose a provider that supports those
+features, such as `toolframe-mcp`. The [plugin test command](plugin-testing.md)
+installs its adapter separately for each run.
+
 Intel macOS release builds contain the filename, HTTPS URL and SHA-256 of a
 cryptography companion wheel published beside the executable in GitHub Releases.
 The payload stays outside the executable and native PyPI wheel. The launcher
@@ -86,6 +98,14 @@ online, verifies its hash and atomically stores it under
 `$TOOLFRAME_RUNTIME_ROOT/companions/<sha256>/`. A supplied wheelhouse can provide
 the same verified artifact before publication or for offline setup. A mismatched
 local wheel is rejected. `--offline` never downloads the companion.
+
+For the Intel macOS MCP client, the launcher constrains cryptography to the
+verified companion so that uv can install it without building from source.
+This constraint applies only to the client's private environment.
+
+On Intel macOS, new `toolframe-fastmcp` 0.3.2 worker environments require a
+wheel for `caio`. This lets uv select a compatible `aiofile` release without
+building `caio` with Rust. Existing worker locks keep their selected versions.
 
 The internal `TOOLFRAME_COMPANION_WHEELHOUSE` handoff makes this dependency
 available to plugin resolution without recording cache paths in application

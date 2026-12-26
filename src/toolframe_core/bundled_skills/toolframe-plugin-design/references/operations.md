@@ -132,6 +132,21 @@ operations; core SQLite records their actual state. For offline or unpublished
 packages, use the launcher's `--wheelhouse PATH` and the composition's
 `[packages].find_links`. Warm-cache `--offline` does not download missing assets.
 
+## Testing a plugin
+
+Check that `toolframe test --help` is available. From a trusted plugin directory,
+run `toolframe test --json` to check installation, contracts and readiness in a
+fresh application. The command ignores `--home`. It can also take a wheel path.
+If Testkit 0.3.0 is unavailable on the index, supply its wheel directory with
+`--find-links DIR`.
+
+For a business assertion, select one file, directory or node ID explicitly,
+such as `toolframe test --pytest tests/test_records.py::test_add --json`.
+The `toolframe_application` fixture supplies the running app. Without `--pytest`,
+the default adapter runs no user tests or business calls. Report the summary
+and redacted log directory. Verify the requested interfaces and retained data
+separately for complete app delivery.
+
 ## Local edits and reload
 
 In the commands below, replace `my-plugin` with the definition's ID.

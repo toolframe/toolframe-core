@@ -21,6 +21,10 @@ empty directories and dangling links, are rejected. A failed generation does not
 publish a partial project. Generated projects belong to their authors: changing
 or upgrading a template package never rewrites previous output.
 
+From the generated plugin directory, run `toolframe test` to check installation,
+contracts and readiness in a fresh application. See [Testing a plugin](plugin-testing.md)
+for the required adapter wheel and how to run a selected pytest case.
+
 ## Discover and select
 
 ```sh

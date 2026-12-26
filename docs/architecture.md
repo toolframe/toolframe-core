@@ -27,6 +27,11 @@ plugins collaborate through service contracts rather than private imports or
 shared database connections. Entry Register follows the same contracts as an
 independently authored plugin.
 
+The [test adapter protocol](plugin-testing.md#adapter-protocol-v1) is a separate
+process boundary. Only `toolframe test` prepares an adapter environment. Core
+depends on the versioned JSON contract and launches the selected package's
+console script without importing its implementation.
+
 Core preserves documented plugin, worker and authoring contracts across subsequent
 0.x releases from the Core 0.8 baseline. The stopped-maintenance interfaces used by
 Backup retain their Core 0.7 contract. Package versions are independent: a Core

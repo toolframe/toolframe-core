@@ -79,7 +79,7 @@ def test_workers_with_their_own_constraints_keep_the_run_selection(
         "--index-url",
         default,
         "--constraints",
-        constraints,
+        constraints.as_uri(),
     ]
     env = {k: v for k, v in os.environ.items() if not k.startswith("UV_")}
     env.update(UV_CACHE_DIR=str(tmp_path / "cache"), UV_PYTHON_DOWNLOADS="never")

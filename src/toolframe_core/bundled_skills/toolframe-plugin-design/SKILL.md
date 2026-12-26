@@ -1,6 +1,6 @@
 ---
 name: toolframe-plugin-design
-version: "0.5.1"
+version: "0.5.2"
 description: Load when designing, creating, or modifying a Toolframe business plugin, including HTML Web apps, forms and lists, domain services, persistence, Streamlit Dashboard pages, or MCP tools. Excludes routine operation, calling existing tools, standalone HTML or Streamlit apps, Codex plugins, and Toolframe runtime/provider internals.
 ---
 
@@ -73,6 +73,7 @@ checks for the requested business rules.
 
 ## Validate in the application
 
+For an isolated plugin check, see [testing a plugin](references/operations.md#testing-a-plugin).
 When installing or testing code, read [operations.md](references/operations.md).
 Distinguish package validation, temporary runtime validation and active health.
 Existing-data migrations require a reviewed migration plan and an explicitly

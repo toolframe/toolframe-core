@@ -8,6 +8,23 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, process::Stdio};
 use tokio::process::Command;
 
+fn testing_plugin(arguments: &[std::ffi::OsString]) -> bool {
+    // Only the top-level subcommand selects a profile. A home, source or
+    // plugin named "test" must not change the profile of another command.
+    let mut args = arguments.iter();
+    while let Some(argument) = args.next() {
+        match argument.to_str() {
+            Some("--home") => {
+                args.next();
+            }
+            Some("--json") => continue,
+            Some(value) if value.starts_with("--home=") => continue,
+            _ => return argument == "test",
+        }
+    }
+    false
+}
+
 fn tracing_requested(value: Option<&str>) -> Result<bool> {
     match value
         .unwrap_or("false")
@@ -21,13 +38,15 @@ fn tracing_requested(value: Option<&str>) -> Result<bool> {
     }
 }
 
-fn core_requirement(postgres: bool, tracing: bool) -> &'static str {
-    match (postgres, tracing) {
-        (true, true) => "toolframe-core[postgres,tracing]==0.9.1",
-        (true, false) => "toolframe-core[postgres]==0.9.1",
-        (false, true) => "toolframe-core[tracing]==0.9.1",
-        (false, false) => "toolframe-core==0.9.1",
-    }
+fn core_requirement(postgres: bool, tracing: bool, mcp: bool) -> String {
+    let extras = match (postgres, tracing, mcp) {
+        (_, _, true) => "[mcp]",
+        (true, true, false) => "[postgres,tracing]",
+        (true, false, false) => "[postgres]",
+        (false, true, false) => "[tracing]",
+        (false, false, false) => "",
+    };
+    format!("toolframe-core{extras}=={}", env!("CARGO_PKG_VERSION"))
 }
 
 fn mcp_requested(arguments: &[std::ffi::OsString]) -> bool {
@@ -126,15 +145,14 @@ async fn main() -> Result<()> {
     fs::create_dir_all(&root)?;
     let mut fingerprint = Sha256::new();
     let python_request = python_request(env::consts::OS, env::consts::ARCH)?;
-    let postgres = env::var("TOOLFRAME_CORE_STATE_BACKEND").as_deref() == Ok("postgresql")
-        || forwarded.iter().any(|argument| argument == "state");
-    let tracing = tracing_requested(env::var("TOOLFRAME_TRACING_ENABLED").ok().as_deref())?;
+    let testing = testing_plugin(&forwarded);
+    let postgres = !testing
+        && (env::var("TOOLFRAME_CORE_STATE_BACKEND").as_deref() == Ok("postgresql")
+            || forwarded.iter().any(|argument| argument == "state"));
+    let tracing =
+        !testing && tracing_requested(env::var("TOOLFRAME_TRACING_ENABLED").ok().as_deref())?;
     let mcp = mcp_requested(&forwarded);
-    let core_requirement = if mcp {
-        concat!("toolframe-core[mcp]==", env!("CARGO_PKG_VERSION"))
-    } else {
-        core_requirement(postgres, tracing)
-    };
+    let core_requirement = core_requirement(postgres, tracing, mcp);
     fingerprint.update(core_requirement.as_bytes());
     fingerprint.update(b"bootstrap6-pypi");
     fingerprint.update(include_bytes!("../companion-wheels.txt"));
@@ -213,6 +231,11 @@ async fn main() -> Result<()> {
         if let Some(path) = &wheelhouse {
             compile.arg("--find-links").arg(path);
         }
+        if mcp && let Some(companions) = &companion_wheelhouse {
+            // A newer PyPI sdist can outrank a compatible wheel from --find-links.
+            let constraints = companions.write_constraints(&environment)?;
+            compile.arg("--constraint").arg(constraints.as_str());
+        }
         if offline {
             compile.arg("--offline");
         }
@@ -259,8 +282,8 @@ async fn main() -> Result<()> {
     command.env_remove("TOOLFRAME_BUNDLED_WHEELHOUSE");
     command.env_remove("TOOLFRAME_SDK_WHEEL");
     command.env_remove("TOOLFRAME_COMPANION_WHEELHOUSE");
-    if let Some(path) = companion_wheelhouse {
-        command.env("TOOLFRAME_COMPANION_WHEELHOUSE", path);
+    if let Some(companions) = companion_wheelhouse {
+        command.env("TOOLFRAME_COMPANION_WHEELHOUSE", companions.directory);
     }
     if offline {
         command.env("TOOLFRAME_OFFLINE", "1");
@@ -309,6 +332,18 @@ mod tests {
     }
 
     #[test]
+    fn only_the_test_command_ignores_application_profiles() {
+        let selected = |values: &[&str]| {
+            super::testing_plugin(&values.iter().map(Into::into).collect::<Vec<_>>())
+        };
+        assert!(selected(&["test", "state"]));
+        assert!(selected(&["--json", "--home", "app", "test"]));
+        assert!(selected(&["--home=app", "test"]));
+        assert!(!selected(&["--home", "test", "serve"]));
+        assert!(!selected(&["plugin", "status", "test"]));
+    }
+
+    #[test]
     fn tracing_is_explicit_and_validated() {
         for value in [None, Some("false"), Some("0"), Some("")] {
             assert!(!tracing_requested(value).unwrap());
@@ -321,18 +356,21 @@ mod tests {
 
     #[test]
     fn runtime_profiles_select_only_the_requested_extras() {
-        assert_eq!(core_requirement(false, false), "toolframe-core==0.9.1");
-        assert_eq!(
-            core_requirement(false, true),
-            "toolframe-core[tracing]==0.9.1"
-        );
-        assert_eq!(
-            core_requirement(true, false),
-            "toolframe-core[postgres]==0.9.1"
-        );
-        assert_eq!(
-            core_requirement(true, true),
-            "toolframe-core[postgres,tracing]==0.9.1"
-        );
+        let version = env!("CARGO_PKG_VERSION");
+        for (postgres, tracing, package) in [
+            (false, false, "toolframe-core"),
+            (false, true, "toolframe-core[tracing]"),
+            (true, false, "toolframe-core[postgres]"),
+            (true, true, "toolframe-core[postgres,tracing]"),
+        ] {
+            assert_eq!(
+                core_requirement(postgres, tracing, false),
+                format!("{package}=={version}")
+            );
+            assert_eq!(
+                core_requirement(postgres, tracing, true),
+                format!("toolframe-core[mcp]=={version}")
+            );
+        }
     }
 }

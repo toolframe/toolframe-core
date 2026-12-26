@@ -2,6 +2,31 @@
 
 For installation and platform support, see the [README](README.md).
 
+## v0.10.0 — 2026-12-26
+
+### Added
+
+- Inspect service contracts with `toolframe context` and follow suggested
+  commands from `toolframe status --explain`.
+- Use `toolframe mcp` to call tools, read resources and render prompts
+  visible to the caller on a running application.
+- Select local plugins with `serve --watch` or `--watch-all` and record
+  rebuild results with `--watch-events`.
+- Run `toolframe test` to check a plugin in a disposable app with Testkit
+  0.3.0 or a custom adapter.
+- Set `TOOLFRAME_ACCESS_MODE` to override business access for one run
+  without changing saved settings or MCP access.
+
+### Upgrade notes
+
+- Upgrade the launcher and Core together to 0.10.0, which requires SDK 0.4.4
+  with or without tracing.
+- Existing apps keep their MCP provider until you explicitly switch to one
+  that supports resources, prompts and MCP Apps, such as `toolframe-mcp`.
+
+[MCP client guide](https://github.com/toolframe/toolframe-core/blob/v0.10.0/docs/mcp-authentication.md#inspect-and-call-tools-from-the-cli)
+· [Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.9.1...v0.10.0)
+
 ## v0.9.1 — 2026-12-15
 
 ### Added
