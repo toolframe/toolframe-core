@@ -172,7 +172,8 @@ async def test_standalone_web_build_blocks_cleanup(home, capsys, monkeypatch):
 
     cache = write(home / ".toolframe/authoring/prepare-cache/downloads" / ("a" * 64))
 
-    async def building(self, source, *, authoring):
+    async def building(self, source, *, authoring, watch=None):
+        assert watch is None
         clean(home, capsys, "web")
         blocked = clean(home, capsys, "web", "--apply", code=4)
         assert "build" in blocked["targets"][0]["reason"]

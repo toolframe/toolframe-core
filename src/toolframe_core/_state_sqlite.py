@@ -320,7 +320,7 @@ class SQLiteCoreState:
             "filters": filters,
         }
 
-    def reconcile_startup(self, host_run):
+    def reconcile_startup(self, host_run, *, preserve_stops=()):
         with self.connection:
             self.connection.execute(
                 "UPDATE operations SET status='interrupted', updated=? WHERE status IN ('queued','running','cancelling')",
@@ -336,4 +336,5 @@ class SQLiteCoreState:
                         "previous_observation": historical,
                     },
                 )
-            self.connection.execute("UPDATE plugins SET stopped=0")
+                if plugin["stopped"] and plugin["id"] not in preserve_stops:
+                    self.stopped(plugin["id"], False)

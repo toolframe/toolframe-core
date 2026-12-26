@@ -183,9 +183,81 @@ Intel companion wheels do not add cache paths to `toolframe.toml`; explicit loca
 wheels with the same filename take precedence for plugin resolution. See
 [runtime preparation](runtime.md#package-sources-and-companion-wheels).
 
-Set `watch=true` on a local plugin to enable stable, debounced validation and
-reload. Watch does not enable disabled or manually stopped plugins, migrate
-existing data, force termination or restart Core.
+### Watch local sources
+
+Choose the sources for one `serve` run, or set `watch = true` on individual
+plugins in `toolframe.toml` for a persistent default.
+
+```sh
+toolframe --home ./my-app serve --watch notes
+toolframe --home ./my-app serve --watch-all
+```
+
+Each flag replaces the TOML selection for this run. Use one at a time. A target
+must have a local project directory with `pyproject.toml`, for example
+`source = "path:plugins/notes"`. A single invalid target stops startup.
+`--watch-all` reports skipped wheels, remote sources and missing projects.
+Neither flag changes the configured sources, package versions or watch settings.
+
+Core waits for stable content before rebuilding. It reloads enabled plugins and
+only validates disabled or manually stopped ones. Starting with either watch
+flag preserves all manual stops, including unselected and skipped plugins.
+Without a flag, only plugins watched through TOML keep their manual stops on
+restart. Use `plugin enable`, `plugin reload` or `apply` to resume them.
+Watch never migrates existing data, forces termination or restarts Core.
+
+#### Follow a rebuild
+
+Watch reports the plugin, source digest, action and phase on stderr. It takes one
+snapshot per stable edit, prepares declared Web assets in staging, builds a
+wheel and validates it. Edits made during the build are checked on the next pass.
+A failed digest waits for another edit. For project-specific generated files,
+add relative patterns to `.toolframeignore`. Core already excludes `build/`,
+`dist/`, `node_modules/` and its private runtime directories. If the project
+contains the application home, Core also excludes that app's generated
+`toolframe.lock` from both source snapshots and watch checks.
+
+On Ctrl+C, Core stops polling and cancels in-flight watch preparation, including
+its build subprocesses. A replacement that has reached disposal finishes through
+the normal lifecycle before shutdown.
+
+If preparation or validation fails, fix the reported input and save again.
+The previous healthy generation keeps serving. If existing data needs a schema
+change, review `toolframe --home ./my-app migrate plan notes --json`. Watch
+leaves the migration for an explicit operator decision. A failed activation can
+restart the previous candidate with a new generation. If the new factory
+fails to load, Core still checks that its worker and descendants have exited
+before releasing ownership. For Python syntax errors, the report includes
+the filename and line when the worker supplies them, even after recovery.
+See [recovery rules](architecture.md#workers-reload-and-recovery).
+
+To follow rebuilds from a script, supply a separate event file. Run the second
+command in another terminal.
+
+```sh
+toolframe --home ./my-app serve --watch notes --watch-events ./watch.jsonl
+tail -n 0 -F ./watch.jsonl | jq --unbuffered -c 'select(.schema_version == 1 and .event == "result")'
+```
+
+The path is relative to the working directory. Choose a new file in an existing
+directory or reuse a closed Toolframe watch file. Keep it outside watched
+projects, `.toolframe/` and `data/`. Core rejects unrelated files (including
+empty files), links, locks and `-`. It appends and flushes one JSON object per
+line. Regular server output and `--json` keep their usual behavior.
+
+| Field | Meaning |
+| --- | --- |
+| `schema`, `schema_version`, `timestamp` | `toolframe.watch`, version `1`, UTC observation time |
+| `host_run`, `plugin_id`, `event` | Session, plugin and event. Selection emits `watching` or `skipped`. An empty selection emits `idle` with a null plugin. |
+| `operation_id`, `source_hash`, `action`, `phase` | Every `progress` and `result` links a journal operation to the source digest, `reload` or `validate`, and the last stage reached. |
+| `status` | Progress is `running`. Results are `succeeded`, `blocked`, `failed`, `failed_recovered` or `cancelled`. |
+| `candidate`, `active_candidate`, `generation` | Prepared candidate and actual serving candidate and generation at the result. Missing values are null. |
+| `diagnostic` | A safe code, message and available location or follow-up actions. Migration actions include a ready-to-run `argv`. Raw command output and plugin settings are excluded. |
+
+Wait for a `result` with `action=reload`, `status=succeeded` and matching
+candidate IDs before using the new generation. A completed validation can
+still report a blocked activation. Look up the operation with
+`toolframe --home ./my-app operation status OPERATION_ID --json`.
 
 ### Plugin environment settings
 

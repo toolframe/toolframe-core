@@ -12,7 +12,6 @@ import os
 import platform
 import re
 import shutil
-import signal
 import sys
 import tempfile
 import tomllib
@@ -40,7 +39,7 @@ from toolframe_sdk.tracing import tracing_requested
 from . import __version__ as CORE_VERSION
 from .config import atomic_write
 from .plugin_settings import effective_config
-from .process import WorkerProcess, child_environment
+from .process import WorkerProcess, child_environment, stop_group
 
 IGNORED = {
     ".git",
@@ -83,16 +82,10 @@ async def command(*arguments, cwd=None, timeout=300):
         async with asyncio.timeout(timeout):
             result = await consume()
     except BaseException:
-        if process.returncode is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                await asyncio.wait_for(process.wait(), 3)
-            except TimeoutError:
-                os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+        # The leader can exit while a compiler or asset tool still owns the
+        # process group, even after it closes its inherited output pipe.
+        await stop_group(process.pid)
+        await process.wait()
         raise
     output = tail.decode(errors="replace")
     if result:
@@ -104,7 +97,10 @@ async def command(*arguments, cwd=None, timeout=300):
     return output
 
 
-def source_files(root):
+def source_files(root, *, home=None):
+    # A plugin project can contain the app itself. Publishing a candidate
+    # rewrites its lock, which cannot be an input to the next candidate.
+    app_lock = home / "toolframe.lock" if home is not None else None
     patterns = []
     ignore = root / ".toolframeignore"
     if ignore.is_file():
@@ -120,7 +116,8 @@ def source_files(root):
             path = Path(directory) / name
             relative = path.relative_to(root).as_posix()
             if (
-                name in IGNORED
+                path == app_lock
+                or name in IGNORED
                 or name.endswith((".pyc", ".pyo"))
                 or any(fnmatch.fnmatch(relative, p) for p in patterns)
             ):
@@ -141,13 +138,13 @@ def source_files(root):
     return files
 
 
-def snapshot(root, destination):
+def snapshot(root, destination, *, home=None):
     root = root.resolve()
     if not (root / "pyproject.toml").is_file():
         raise PluginError(
             "source_invalid", "Local/Git plugin must contain pyproject.toml"
         )
-    before = source_files(root)
+    before = source_files(root, home=home)
     identifier = digest(before)
     target = destination / identifier
     with tempfile.TemporaryDirectory(dir=destination, prefix="capture-") as temporary:
@@ -157,7 +154,7 @@ def snapshot(root, destination):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((root / name).read_bytes())
             path.chmod(0o755 if executable else 0o644)
-        if before != source_files(copied) or before != source_files(root):
+        if before != source_files(copied) or before != source_files(root, home=home):
             raise PluginError(
                 "source_changed", "Source changed during capture; validate again"
             )
@@ -521,7 +518,7 @@ class Packages:
             )
         return actual
 
-    async def _build(self, source, destination):
+    async def _build(self, source, destination, *, watch=None):
         source = Path(source)
         if source.is_dir():
             project = tomllib.loads((source / "pyproject.toml").read_text())
@@ -532,9 +529,13 @@ class Packages:
             if authoring or legacy_web:
                 from .authoring import prepare_source
 
+                if watch:
+                    watch.progress("web_prepare")
                 staged = destination.parent / "prepared-source"
                 await prepare_source(self, source, staged, project=project)
                 source = staged
+        if watch:
+            watch.progress("build")
         await command(
             self.uv,
             "--no-config",
@@ -553,12 +554,12 @@ class Packages:
             raise PluginError("build_invalid", "Build must produce exactly one wheel")
         return wheels[0]
 
-    async def capture(self, source, *, authoring=False):
+    async def capture(self, source, *, authoring=False, watch=None):
         # CLI builds can run without a host. Cover provider preparation and uv build.
         with cache_lock(self.root):
-            return await self._capture(source, authoring=authoring)
+            return await self._capture(source, authoring=authoring, watch=watch)
 
-    async def _capture(self, source, *, authoring):
+    async def _capture(self, source, *, authoring, watch=None):
         if authoring and (
             source.startswith("git+")
             or (
@@ -741,12 +742,18 @@ class Packages:
                             "Authoring discovery requires a wheel file, not a source directory",
                         )
                     captured, source_hash = await asyncio.to_thread(
-                        snapshot, path, self.root / "sources"
+                        snapshot, path, self.root / "sources", home=self.home
                     )
+                    if watch and source_hash != watch.source_hash:
+                        raise PluginError(
+                            "source_changed", "Source changed before capture"
+                        )
                     provenance.update(
                         kind="local", path=str(path), source_hash=source_hash
                     )
-                    wheel = await self._build(captured, temporary / "wheel")
+                    wheel = await self._build(
+                        captured, temporary / "wheel", watch=watch
+                    )
                 elif path.is_file() and path.suffix == ".whl":
                     wheel = temporary / path.name
                     shutil.copyfile(path, wheel)
@@ -935,10 +942,10 @@ class Packages:
         return await self.environment(artifacts, extra=extra, runtime_profile=profile)
 
     async def prepare(
-        self, identifier, source, config, *, retained=None, artifact=None
+        self, identifier, source, config, *, retained=None, artifact=None, watch=None
     ):
         if retained is None:
-            artifact = artifact or await self.capture(source)
+            artifact = artifact or await self.capture(source, watch=watch)
             environment = None
         else:
             # Lifecycle operations can reuse an installed immutable wheel even
@@ -977,7 +984,11 @@ class Packages:
                 "Entry point name differs from configured plugin ID",
             )
         if environment is None:
+            if watch:
+                watch.progress("environment")
             environment = await self.environment([artifact])
+        if watch:
+            watch.progress("validate")
 
         async def unavailable(method, params):
             raise PluginError(

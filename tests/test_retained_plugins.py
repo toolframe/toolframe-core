@@ -31,7 +31,8 @@ async def test_pinned_plugin_survives_bundle_replacement(
     resolutions = []
     capture = host.packages.capture
 
-    async def unavailable(source):
+    async def unavailable(source, *, watch=None):
+        assert watch is None
         resolutions.append(source)
         raise PluginError(
             "source_unavailable", "The old release is no longer available"
