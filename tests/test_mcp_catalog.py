@@ -254,3 +254,30 @@ async def test_static_and_dynamic_callbacks_use_the_active_principal_and_generat
     host.runtimes["gateway"] = SimpleNamespace(name="gateway", epoch="e")
     with pytest.raises(PluginError):
         await access.presentation(provider, "ref")
+
+
+async def test_legacy_preflight_declines_extended_descriptors_before_worker_decoding(
+    tmp_path, monkeypatch
+):
+    from toolframe_core.host import Host, WorkerProcess
+
+    worker = SimpleNamespace(
+        request=AsyncMock(side_effect=[{}, {"runtime": "ready"}]),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr(WorkerProcess, "start", AsyncMock(return_value=worker))
+    host = SimpleNamespace(home=tmp_path, mcp_access=McpAccess(None))
+    provider = {
+        "environment": {"python": "python"},
+        "entrypoint": "legacy:plugin",
+        "definition": {"provider_kind": "mcp"},
+        "config": {},
+    }
+    with pytest.raises(PluginError, match="does not support") as failure:
+        await Host.prepare_provider(host, provider, graph().resources())
+    assert failure.value.code == "unsupported_resource"
+    assert [call.args[0] for call in worker.request.await_args_list] == [
+        "runtime.describe",
+        "runtime.activate",
+    ]
+    worker.close.assert_awaited_once_with(activated=True)

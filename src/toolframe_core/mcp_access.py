@@ -185,13 +185,13 @@ class McpAccess:
         return actor
 
     @staticmethod
-    def check_provider(resources, prepared):
+    def check_provider(resources, health):
         advanced = any(
             item.resource.kind != "mcp.tool"
             or {"ui_uri", "result_format"} & item.resource.data.keys()
             for item in resources
         )
-        if advanced and prepared.get("mcp_contract") != 1:
+        if advanced and health.get("mcp_contract") != 1:
             raise PluginError(
                 "unsupported_resource", "The MCP provider does not support this catalog"
             )

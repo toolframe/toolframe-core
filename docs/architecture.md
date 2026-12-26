@@ -191,9 +191,10 @@ completed reload does not trigger another cutover for the same failure. Health
 changes observed while that snapshot is being published schedule another update.
 
 Native Streamlit pages call business services through the SDK page bridge. MCP
-tools declare schemas and target business methods. A provider acknowledging
-presentation contract 1 can also serve declared resources, prompts and linked
-Apps. Core checks the candidate catalog before draining current workers. A
+tools declare schemas and target business methods. A provider advertising
+`mcp_contract: 1` in its health report can also serve declared resources,
+prompts and linked Apps. Core checks this capability before sending extended
+descriptors to a worker or draining the current workers. A
 change to a descriptor, UI link, prompt or packaged asset replaces the MCP
 provider and requires client reconnection. Backend-only replacement with the
 same catalog can preserve its sessions. The provider receives only MCP

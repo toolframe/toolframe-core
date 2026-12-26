@@ -1908,6 +1908,8 @@ class Host:
                     "gateway_capability_missing",
                     "The Dashboard provider does not support its configured public base",
                 )
+            if candidate["definition"].get("provider_kind") == "mcp":
+                self.mcp_access.check_provider(resources, health)
             result = await worker.request(
                 "provider.prepare",
                 {
@@ -1916,8 +1918,6 @@ class Host:
                 },
             )
             await worker.request("provider.abort", {"epoch": "preflight"})
-            if candidate["definition"].get("provider_kind") == "mcp":
-                self.mcp_access.check_provider(resources, result)
             return result
         finally:
             try:
@@ -1988,22 +1988,16 @@ class Host:
                 self.publication[kind] = {"state": "unavailable", "epoch": epoch}
                 continue
             try:
+                selected = [r for r in resources if r.resource.kind in resource_kinds]
+                if kind == "mcp":
+                    self.mcp_access.check_provider(selected, runtime.health)
                 prepared = await runtime.worker.request(
                     "provider.prepare",
                     {
-                        "resources": [
-                            resource.model_dump()
-                            for resource in resources
-                            if resource.resource.kind in resource_kinds
-                        ],
+                        "resources": [resource.model_dump() for resource in selected],
                         "epoch": epoch,
                     },
                 )
-                if kind == "mcp":
-                    self.mcp_access.check_provider(
-                        [r for r in resources if r.resource.kind in resource_kinds],
-                        prepared,
-                    )
                 web_catalogs = (
                     self.validate_web_preparation(
                         prepared, resources, self.graph, gateway
@@ -2021,9 +2015,7 @@ class Host:
                     )
                 runtime.epoch = epoch
                 if kind == "mcp":
-                    self.mcp_access.published = {
-                        r.key: r for r in resources if r.resource.kind in resource_kinds
-                    }
+                    self.mcp_access.published = {r.key: r for r in selected}
                 if web_catalogs is not None:
                     self.web_access.publish(web_catalogs)
                 self.publication[kind] = {
