@@ -155,12 +155,13 @@ _Avoid_: User account or verified operating-system identity.
 The Dashboard access policy that admits visitors without an Access Password.
 
 **Configured Access Policy**:
-The operator's chosen public or protected Dashboard policy, retained independently
-of a temporary auth outage.
+The public or protected Dashboard policy saved in `toolframe.toml`. It persists
+across startup overrides and authentication outages.
 
 **Effective Access Mode**:
-The access behavior currently applied to Dashboard visitors, including public
-fallback or waiting for an auth transition.
+The access behavior currently applied to Dashboard visitors, including a
+[`TOOLFRAME_ACCESS_MODE` override](authentication.md#override-access-for-one-run),
+public fallback or waiting for an auth transition.
 
 **Protected Access Mode**:
 The Dashboard access policy that requires an accepted credential except for
@@ -170,7 +171,8 @@ itself select Public Access Mode.
 **Public Fallback**:
 Public Dashboard access following an auth-plugin error or disablement, accompanied
 by a persistent public-access notice in the page header. It preserves the
-Configured Access Policy, which takes effect again when auth recovers.
+Configured Access Policy. When auth recovers, Core resumes the mode selected
+for this run.
 _Avoid_: Successful authentication or a grant of system privileges.
 
 ## Federated User and Agent Grant

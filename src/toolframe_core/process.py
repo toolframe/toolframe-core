@@ -21,7 +21,7 @@ def child_environment():
     return {
         key: value
         for key, value in os.environ.items()
-        if key not in ("PYTHONPATH", "PYTHONHOME")
+        if key not in ("PYTHONPATH", "PYTHONHOME", "TOOLFRAME_ACCESS_MODE")
         and not key.startswith(
             ("TOOLFRAME_CORE_", "TOOLFRAME_LOGGING_", PLUGIN_ENV_PREFIX, "OTEL_")
         )

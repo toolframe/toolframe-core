@@ -60,6 +60,36 @@ composition changed concurrently, its response includes the one-time secret,
 record ID and `policy_error`; refresh and explicitly select protected mode. Do
 not blindly retry credential creation.
 
+## Override access for one run
+
+Set `TOOLFRAME_ACCESS_MODE` when starting Core. For a local demonstration, bind
+to loopback and allow visitors to use all business scopes without signing in.
+
+```sh
+TOOLFRAME_ACCESS_MODE=public toolframe --home ./my-app serve --host 127.0.0.1
+```
+
+Use `protected` to request sign-in with the application's existing providers.
+Only the exact values `public` and `protected` are valid. An empty or invalid
+value stops startup. The override applies to the Dashboard, business service
+calls and Web apps that inherit the policy. Web apps that require authentication,
+local control, system permissions and MCP keep their own rules.
+
+The [authentication failure policy](#failure-and-recovery) still applies in
+`protected` mode. Set `failure_mode = "closed"` to deny access during outages.
+Anyone who can reach a public application can use its business scopes, including
+write operations.
+
+Core reads the variable once. It survives `apply` and plugin reloads without
+writing the override to `toolframe.toml`. A policy edit or first password can
+still change the saved mode. Restart without the variable to use the latest
+saved mode.
+
+Check `toolframe --home ./my-app --json status`. The `access` object reports
+`configured` (saved mode), `environment_mode` (when set) and `mode` (effective
+access after provider health checks). **Access passwords** shows the same
+distinction under **Access by entrance**.
+
 ## Entrances and grants
 
 Core prevents browser framing of the Dashboard and its management/sign-in
