@@ -27,7 +27,7 @@ from .access import Access, operation_scopes
 from .config import ConfigFile, HostLock, PluginRequest, atomic_write, management_token
 from .diagnostics import dependency_snapshot, diagnose_plugins
 from .gateway import compile_gateway, endpoints, validate_web_catalogs
-from .graph import Graph
+from .graph import PRESENTATION_KINDS, PRESENTATIONS, Graph
 from .lockfile import write_lock
 from .mcp_access import McpAccess
 from .network import bind_host
@@ -1009,17 +1009,12 @@ class Host:
                 )
                 proposed[web] = {**proposed[web], "web_environment": environment}
                 stages[stage] = {"status": "passed", "environment": environment["id"]}
-            for kind, resource_kind in {
-                "dashboard": "dashboard.page",
-                "web": "web.app",
-                "mcp": "mcp.tool",
-                "llms": "llms.document",
-            }.items():
+            for kind, resource_kinds in PRESENTATION_KINDS.items():
                 stage = f"provider_{kind}"
                 owned = [
                     resource
                     for resource in resources
-                    if resource.resource.kind == resource_kind
+                    if resource.resource.kind in resource_kinds
                 ]
                 provider = graph.providers.get(kind)
                 if owned and provider:
@@ -1664,27 +1659,19 @@ class Host:
         replacement = Graph(proposed, self.composition.bindings)
         (await self.phase(operation, "prepare_resources"))
         for kind, provider in replacement.providers.items():
-            if (
-                kind not in {"dashboard", "web", "mcp", "llms"}
-                or provider in self.optional_failures
-            ):
+            if kind not in PRESENTATION_KINDS or provider in self.optional_failures:
                 continue
-            resource_kind = {
-                "dashboard": "dashboard.page",
-                "web": "web.app",
-                "mcp": "mcp.tool",
-                "llms": "llms.document",
-            }[kind]
+            resource_kinds = PRESENTATION_KINDS[kind]
             if provider in affected or old_graph.descriptor_digest(
-                resource_kind
-            ) != replacement.descriptor_digest(resource_kind):
+                resource_kinds
+            ) != replacement.descriptor_digest(resource_kinds):
                 try:
                     prepared = await self.prepare_provider(
                         proposed[provider],
                         [
                             resource
                             for resource in replacement.resources()
-                            if resource.resource.kind == resource_kind
+                            if resource.resource.kind in resource_kinds
                         ],
                     )
                     if kind == "web":
@@ -1929,6 +1916,8 @@ class Host:
                 },
             )
             await worker.request("provider.abort", {"epoch": "preflight"})
+            if candidate["definition"].get("provider_kind") == "mcp":
+                self.mcp_access.check_provider(resources, result)
             return result
         finally:
             try:
@@ -1960,16 +1949,24 @@ class Host:
         generations = {
             name: runtime.generation for name, runtime in self.runtimes.items()
         }
-        resources = [
-            resource
-            for resource in self.graph.resources(generations)
-            if resource.owner in generations
-            and all(
-                member in self.runtimes
+
+        # Workers are ready but gated until the whole cohort is published.
+        def ready(name):
+            return all(
+                member in generations
                 and self.runtimes[member].health.get("runtime") == "ready"
                 and self.runtimes[member].health.get("business")
                 not in ("failed", "not_ready")
-                for member in self.graph.closure(resource.owner)
+                for member in self.graph.closure(name)
+            )
+
+        resources = [
+            owned
+            for owned in self.graph.resources(generations)
+            if ready(owned.owner)
+            and (
+                owned.resource.kind not in PRESENTATION_KINDS["mcp"]
+                or self.graph.mcp_available(owned.key, ready)
             )
         ]
         self.epoch = epoch
@@ -1982,15 +1979,12 @@ class Host:
                 },
             )
         )
-        for kind, resource_kind in (
-            ("dashboard", "dashboard.page"),
-            ("web", "web.app"),
-            ("mcp", "mcp.tool"),
-            ("llms", "llms.document"),
-        ):
+        for kind, resource_kinds in PRESENTATION_KINDS.items():
             name = self.graph.providers.get(kind)
             runtime = self.runtimes.get(name)
             if not runtime:
+                if kind == "mcp":
+                    self.mcp_access.published = {}
                 self.publication[kind] = {"state": "unavailable", "epoch": epoch}
                 continue
             try:
@@ -2000,11 +1994,16 @@ class Host:
                         "resources": [
                             resource.model_dump()
                             for resource in resources
-                            if resource.resource.kind == resource_kind
+                            if resource.resource.kind in resource_kinds
                         ],
                         "epoch": epoch,
                     },
                 )
+                if kind == "mcp":
+                    self.mcp_access.check_provider(
+                        [r for r in resources if r.resource.kind in resource_kinds],
+                        prepared,
+                    )
                 web_catalogs = (
                     self.validate_web_preparation(
                         prepared, resources, self.graph, gateway
@@ -2021,6 +2020,10 @@ class Host:
                         "Provider did not acknowledge selected catalog",
                     )
                 runtime.epoch = epoch
+                if kind == "mcp":
+                    self.mcp_access.published = {
+                        r.key: r for r in resources if r.resource.kind in resource_kinds
+                    }
                 if web_catalogs is not None:
                     self.web_access.publish(web_catalogs)
                 self.publication[kind] = {
@@ -2028,8 +2031,13 @@ class Host:
                     "epoch": epoch,
                     "plugin_id": name,
                 }
-            except Exception as error:  # noqa: BLE001 - optional provider failure must not stop business
+            except Exception as error:
+                with contextlib.suppress(Exception):
+                    await runtime.worker.request("provider.abort", {"epoch": epoch})
                 runtime.epoch = None
+                if kind == "mcp" and self.mcp_access.published:
+                    # Let replacement recover the last selected cohort on a failed commit.
+                    raise
                 self.publication[kind] = {
                     "state": "failed",
                     "epoch": epoch,
@@ -2214,7 +2222,7 @@ class Host:
                     "forbidden", "Only the MCP provider may resolve MCP requests"
                 )
             return await self.mcp_access.presentation(
-                runtime, params.get("access_context")
+                runtime, params.get("access_context"), params.get("epoch")
             )
         if method in {"management.call", "access.call"}:
             if runtime.candidate["definition"].get("provider_kind") != "dashboard":
@@ -2253,6 +2261,11 @@ class Host:
             return self.redact(
                 await self.submit(action, params.get("params", {}), identity=identity)
             )
+        if (
+            method == "resource.call"
+            and runtime.candidate["definition"].get("provider_kind") == "mcp"
+        ):
+            return await self.mcp_access.call(runtime, params)
         if method == "resource.call":
             resource = next(
                 (
@@ -2265,12 +2278,8 @@ class Host:
             kind = runtime.candidate["definition"].get("provider_kind")
             if (
                 not resource
-                or {
-                    "mcp": "mcp.tool",
-                    "dashboard": "dashboard.page",
-                    "web": "web.app",
-                }.get(kind)
-                != resource.resource.kind
+                or kind not in {"dashboard", "web"}
+                or PRESENTATIONS[resource.resource.kind] != kind
             ):
                 raise PluginError(
                     "resource_unavailable",
@@ -2281,19 +2290,9 @@ class Host:
                     "stale_catalog",
                     "Resource callback belongs to an unselected catalog",
                 )
-            if kind == "mcp":
-                service = resource.resource.data["service"]
-                name = resource.resource.data["method"]
-                if params["method"] != name:
-                    raise PluginError(
-                        "undeclared_method",
-                        "MCP tool may call only its declared method",
-                    )
-                version = None  # The declared target service owns the tool's contract version.
-            else:
-                qualified, _, name = params["method"].partition("/")
-                service, _, version = qualified.partition("@")
-                version = int(version)
+            qualified, _, name = params["method"].partition("/")
+            service, _, version = qualified.partition("@")
+            version = int(version)
             definition = self.graph.definitions[resource.owner]
             target = resource.owner
             if service not in definition.services:
@@ -2323,21 +2322,7 @@ class Host:
                 raise PluginError(
                     "forbidden", "Internal services are not page/tool entrances"
                 )
-            if kind == "mcp":
-                if specification.audience != "business":
-                    raise PluginError(
-                        "forbidden", "MCP cannot publish system operations"
-                    )
-                principal = await self.mcp_access.resolve(
-                    runtime,
-                    params.get("access_context"),
-                    scopes=(
-                        *resource.resource.required_scopes,
-                        *specification.required_scopes,
-                    ),
-                    activity=True,
-                )
-            elif kind == "web":
+            if kind == "web":
                 if specification.audience != "business":
                     raise PluginError(
                         "forbidden", "Web apps may call only business methods"
@@ -2819,12 +2804,13 @@ class Host:
                 for service in self.graph.definitions[name].services:
                     available.add(f"service:{service}")
                 for resource in self.graph.definitions[name].resources:
-                    kind = {
-                        "dashboard.page": "dashboard",
-                        "web.app": "web",
-                        "mcp.tool": "mcp",
-                        "llms.document": "llms",
-                    }[resource.kind]
+                    kind = PRESENTATIONS[resource.kind]
+                    if (
+                        kind == "mcp"
+                        and f"{name}/{resource.kind}/{resource.id}"
+                        not in self.mcp_access.published
+                    ):
+                        continue
                     if self.publication.get(kind, {}).get(
                         "state"
                     ) == "available" and self.healthy_runtime(
@@ -2833,13 +2819,7 @@ class Host:
                         available.add(f"{name}/{resource.kind}/{resource.id}")
         missing = sorted(set(self.composition.required_capabilities) - available)
         needed_presentations = {
-            {
-                "dashboard.page": "dashboard",
-                "web.app": "web",
-                "mcp.tool": "mcp",
-                "llms.document": "llms",
-            }[resource.resource.kind]
-            for resource in self.graph.resources()
+            PRESENTATIONS[resource.resource.kind] for resource in self.graph.resources()
         }
         degraded = any(
             self.publication.get(kind, {}).get("state") != "available"

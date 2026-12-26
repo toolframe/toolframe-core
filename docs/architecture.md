@@ -16,7 +16,7 @@ Python code; process separation provides lifecycle and dependency isolation.
 | Storage provider | Plugin-owned stores, SQL transactions, migration history and mutation receipts. |
 | Object-store provider | Owner-scoped binary objects, bounded transfers and atomic publication. |
 | Dashboard provider | Shared Streamlit environment, navigation, page sessions and management presentation. |
-| FastMCP provider | MCP tool adapters and Streamable HTTP sessions. |
+| MCP provider | Streamable HTTP sessions and the selected MCP presentations. |
 | llms.txt provider | Composed index and explicitly declared package documents. |
 | Auth / Dashboard Auth | Credential and session ownership / login and password-management presentation. |
 | Business plugin | Domain operations, schema assets and optional page, tool and document contributions. |
@@ -191,10 +191,16 @@ completed reload does not trigger another cutover for the same failure. Health
 changes observed while that snapshot is being published schedule another update.
 
 Native Streamlit pages call business services through the SDK page bridge. MCP
-tools declare schemas and target business methods; the provider does not import
-business implementations. Catalog or schema changes replace the MCP provider and
-require explicit client reconnection. Unchanged tool metadata can permit a
-backend-only replacement without replacing that provider.
+tools declare schemas and target business methods. A provider acknowledging
+presentation contract 1 can also serve declared resources, prompts and linked
+Apps. Core checks the candidate catalog before draining current workers. A
+change to a descriptor, UI link, prompt or packaged asset replaces the MCP
+provider and requires client reconnection. Backend-only replacement with the
+same catalog can preserve its sessions. The provider receives only MCP
+descriptors. Core supplies packaged bytes and renders static prompts through
+authorized callbacks. Missing optional targets are withdrawn along with their
+paired UI. The business worker and all nested calls for a dynamic resource or
+prompt run under a read-only root.
 
 The llms provider serves explicitly declared package documents. It does not scan
 repositories for arbitrary Markdown. Withdrawal removes the owning plugin's

@@ -6,14 +6,7 @@ useful for diagnosis, but must not replace the running graph with a newer wheel.
 
 from toolframe_sdk import PluginDefinition
 
-from .graph import Graph
-
-PRESENTATIONS = {
-    "dashboard.page": "dashboard",
-    "web.app": "web",
-    "mcp.tool": "mcp",
-    "llms.document": "llms",
-}
+from .graph import PRESENTATIONS, Graph
 
 
 def dependency_snapshot(graph, plugins, candidates, bindings, cordis, publication):
