@@ -159,6 +159,12 @@ def parser():
         help="Watch all local plugin projects for this run",
     )
     serve.add_argument(
+        "--watch-events",
+        type=Path,
+        metavar="PATH",
+        help="Append watch progress and results to a JSONL file outside the source tree",
+    )
+    serve.add_argument(
         "--host",
         type=bind_host,
         help="Override the listen address for this run, e.g. 0.0.0.0 for LAN access",
@@ -637,7 +643,9 @@ def _serve(config, **options):
         return 130
 
 
-async def _serve_async(config, *, listen_host=None, watch=None, watch_all=False):
+async def _serve_async(
+    config, *, listen_host=None, watch=None, watch_all=False, watch_events=None
+):
     # Host owns the invalid-config fallback and is the only host constructed by
     # the CLI. Its application is therefore the source of the listen address.
     from contextlib import ExitStack
@@ -647,6 +655,10 @@ async def _serve_async(config, *, listen_host=None, watch=None, watch_all=False)
     from .host import Host
     from .service_logging import console_logging
 
+    if watch_events is not None:
+        from .watch_events import check_destination
+
+        check_destination(config.home, watch_events)
     control = await Host.create(config.home, listen_host=listen_host)
     with ExitStack() as outputs:
         try:
@@ -655,7 +667,7 @@ async def _serve_async(config, *, listen_host=None, watch=None, watch_all=False)
                 console_logging(settings, home=control.home, redact=control.redact)
             )
             control.attach_console(console)
-            control.watch.configure(watch, watch_all)
+            control.watch.configure(watch, watch_all, events=watch_events)
             if control.configuration_error:
                 console.warning(
                     "Application not ready: configuration is missing or invalid. "
@@ -874,6 +886,7 @@ def run(arguments):
             listen_host=arguments.host,
             watch=arguments.watch,
             watch_all=arguments.watch_all,
+            watch_events=arguments.watch_events,
         )
 
     if arguments.command == "context" and arguments.schema:

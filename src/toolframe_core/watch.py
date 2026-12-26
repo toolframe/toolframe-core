@@ -1,12 +1,12 @@
 """Run-local selection and content-based polling of editable plugin sources."""
 
 import asyncio
-import sys
 import time
 
 from toolframe_sdk import PluginError, digest
 
 from .packages import source_files
+from .watch_events import WatchBuild, WatchOutput
 
 
 def local_source(home, source):
@@ -31,13 +31,17 @@ class SourceWatch:
         self.plugin_id = None
         self.all_plugins = False
         self._announced = {}
+        self._initial = {}
+        self._unreadable = set()
+        self.output = WatchOutput(host)
+        self.current = None
 
-    def configure(self, plugin_id, all_plugins):
+    def configure(self, plugin_id, all_plugins, *, events=None):
         self.plugin_id = plugin_id
         self.all_plugins = all_plugins
-        self.targets(startup=True)
+        self.targets(startup=True, events=events)
 
-    def targets(self, *, startup=False):
+    def targets(self, *, startup=False, events=None):
         plugins = self.host.composition.plugins
         names = (
             [self.plugin_id]
@@ -58,15 +62,82 @@ class SourceWatch:
                     f"Cannot watch {name!r}: {reason}. Select a plugin with a local "
                     "source directory in toolframe.toml.",
                 )
+            if root and self.output.path and self.output.path.is_relative_to(root):
+                root, reason = None, "move --watch-events outside the source directory"
             selection[name] = (root, reason)
-            if (
-                self.host.console is not None
-                and self._announced.get(name) != selection[name]
-            ):
-                message = f"skipped · {reason}" if reason else "watching local source"
-                print(f"Watch {name} · {message}", file=sys.stderr, flush=True)
+        roots = {
+            name: root for name, (root, _) in selection.items() if root is not None
+        }
+        if events is not None:
+            self.output.open(events, roots.values())
+            if not selection:
+                self.output.emit(None, "idle")
+        for name, (root, reason) in selection.items():
+            if self._announced.get(name) != (root, reason):
+                if reason:
+                    self.output.emit(
+                        name,
+                        "skipped",
+                        diagnostic={"code": "watch_ineligible", "message": reason},
+                    )
+                else:
+                    self.output.emit(name, "watching")
         self._announced = selection
-        return {name: root for name, (root, _) in selection.items() if root is not None}
+        return roots
+
+    async def _hash(self, name, root):
+        try:
+            value = digest(await asyncio.to_thread(source_files, root))
+        except OSError, PluginError, UnicodeError:
+            if name not in self._unreadable:
+                self._unreadable.add(name)
+                self.output.emit(
+                    name,
+                    "skipped",
+                    diagnostic={
+                        "code": "source_unreadable",
+                        "message": "Check source permissions, symlinks and .toolframeignore.",
+                    },
+                )
+            return None
+        if name in self._unreadable:
+            self._unreadable.remove(name)
+            self.output.emit(name, "watching")
+        return value
+
+    async def seed(self):
+        # A disabled project without an installed candidate can change immediately
+        # after the listener opens, before the first poll.
+        targets = self.targets()
+        for name, root in targets.items():
+            if not (await self.host.state.plugin(name))["last_candidate"]:
+                self._initial[name] = await self._hash(name, root)
+        return set(targets)
+
+    def operation(self, identifier):
+        if self.current and self.current.operation["id"] == identifier:
+            return self.current
+        return None
+
+    async def _rebuild(self, name, root, current):
+        host = self.host
+        # Serialize the decision with stop/disable and keep only one watch job in
+        # flight. The next pass sees changes made during capture or preparation.
+        async with host.mutation:
+            if host.closing or self.targets().get(name) != root:
+                return
+            request = host.composition.plugins[name]
+            action = (
+                "reload"
+                if request.enabled and not (await host.state.plugin(name))["stopped"]
+                else "validate"
+            )
+            operation = await host.submit(action, {"id": name, "watch": True})
+            self.current = WatchBuild(self.output, operation, current)
+        result = await host.wait_operation(operation["id"])
+        host.operations.pop(operation["id"], None)
+        self.current = None
+        return (result.get("error") or {}).get("code")
 
     async def run(self):
         host = self.host
@@ -74,26 +145,27 @@ class SourceWatch:
         while True:
             delay = host.composition.runtime.watch_debounce_ms / 1000
             await asyncio.sleep(delay)
-            if host.mutation.locked():
+            if host.starting or host.mutation.locked():
                 continue
             targets = self.targets()
+            self._unreadable.intersection_update(targets)
             for name in seen.keys() - targets.keys():
                 seen.pop(name)
                 pending.pop(name, None)
             for name, root in targets.items():
-                try:
-                    current = digest(await asyncio.to_thread(source_files, root))
-                except OSError, PluginError:
+                current = await self._hash(name, root)
+                if current is None:
+                    pending.pop(name, None)
                     continue
                 if name not in seen:
+                    # Prefer the captured startup version if the source changed
+                    # between the initial scan and the first installation.
+                    baseline = self._initial.pop(name, current)
                     candidate_id = (await host.state.plugin(name))["last_candidate"]
-                    seen[name] = (
-                        (await host.state.candidate(candidate_id))["source"].get(
-                            "source_hash", current
-                        )
-                        if candidate_id
-                        else current
-                    )
+                    if candidate_id:
+                        candidate = await host.state.candidate(candidate_id)
+                        baseline = candidate["source"].get("source_hash", baseline)
+                    seen[name] = baseline
                 if current == seen[name]:
                     pending.pop(name, None)
                     continue
@@ -103,15 +175,7 @@ class SourceWatch:
                     continue
                 if time.monotonic() - since < delay:
                     continue
-                seen[name] = current
                 pending.pop(name, None)
-                request = host.composition.plugins.get(name)
-                if request is None:
-                    continue
-                action = (
-                    "reload"
-                    if request.enabled
-                    and not (await host.state.plugin(name))["stopped"]
-                    else "validate"
-                )
-                await host.submit(action, {"id": name, "watch": True})
+                error = await self._rebuild(name, root, current)
+                if error != "source_changed":
+                    seen[name] = current

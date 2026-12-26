@@ -204,6 +204,50 @@ only validates disabled or manually stopped ones. A watched plugin stays stopped
 across a restart until you explicitly resume it. Watch never migrates existing
 data, forces termination or restarts Core.
 
+#### Follow a rebuild
+
+Watch reports the plugin, source digest, action and phase on stderr. It takes one
+snapshot per stable edit, prepares declared Web assets in staging, builds a
+wheel and validates it. Edits made during the build are checked on the next pass.
+A failed digest waits for another edit. For project-specific generated files,
+add relative patterns to `.toolframeignore`. Core already excludes `build/`,
+`dist/`, `node_modules/` and its private runtime directories.
+
+If preparation or validation fails, fix the reported input and save again.
+The previous healthy generation keeps serving. If existing data needs a schema
+change, review `toolframe --home ./my-app migrate plan notes --json`. Watch
+leaves the migration for an explicit operator decision. A failed activation can
+restart the previous candidate with a new generation. See
+[recovery rules](architecture.md#workers-reload-and-recovery).
+
+To follow rebuilds from a script, supply a separate event file. Run the second
+command in another terminal.
+
+```sh
+toolframe --home ./my-app serve --watch notes --watch-events ./watch.jsonl
+tail -n 0 -F ./watch.jsonl | jq --unbuffered -c 'select(.schema_version == 1 and .event == "result")'
+```
+
+The path is relative to the working directory. Choose a new file in an existing
+directory or reuse a closed Toolframe watch file. Keep it outside watched
+projects, `.toolframe/` and `data/`. Core rejects unrelated files (including
+empty files), links, locks and `-`. It appends and flushes one JSON object per
+line. Regular server output and `--json` keep their usual behavior.
+
+| Field | Meaning |
+| --- | --- |
+| `schema`, `schema_version`, `timestamp` | `toolframe.watch`, version `1`, UTC observation time |
+| `host_run`, `plugin_id`, `event` | Session, plugin and event. Selection emits `watching` or `skipped`. An empty selection emits `idle` with a null plugin. |
+| `operation_id`, `source_hash`, `action`, `phase` | Every `progress` and `result` links a journal operation to the source digest, `reload` or `validate`, and the last stage reached. |
+| `status` | Progress is `running`. Results are `succeeded`, `blocked`, `failed`, `failed_recovered` or `cancelled`. |
+| `candidate`, `active_candidate`, `generation` | Prepared candidate and actual serving candidate and generation at the result. Missing values are null. |
+| `diagnostic` | A safe code, message and available location or follow-up actions. Migration actions include a ready-to-run `argv`. Raw command output and plugin settings are excluded. |
+
+Wait for a `result` with `action=reload`, `status=succeeded` and matching
+candidate IDs before using the new generation. A completed validation can
+still report a blocked activation. Look up the operation with
+`toolframe --home ./my-app operation status OPERATION_ID --json`.
+
 ### Plugin environment settings
 
 A plugin can expose individual configuration fields through the Core process

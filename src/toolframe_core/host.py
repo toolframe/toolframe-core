@@ -252,7 +252,8 @@ class Host:
             )
         await self.reconcile_workers()
         await self.state.reconcile_startup(
-            self.host_run, preserve_stops=set(self.watch.targets())
+            self.host_run,
+            preserve_stops=await self.watch.seed() if not self.scratch else (),
         )
         (await self.state.set_meta("host_run", self.host_run))
         await self.state.set_meta("host_node", node)
@@ -401,6 +402,7 @@ class Host:
                 await self.manager.close()
                 clean = not self.orphans and not self.worker_owners
         finally:
+            self.watch.output.close()
             self.lock.close()
             await self.state.close(clean=clean)
             self._closed = True
@@ -484,6 +486,8 @@ class Host:
 
     async def phase(self, operation, phase, result=None):
         (await self.state.update_operation(operation, phase=phase, result=result))
+        if build := self.watch.operation(operation):
+            build.progress(phase)
 
     def check_cancel(self, operation):
         if operation in self.cancellations:
@@ -492,6 +496,7 @@ class Host:
     async def _operate(self, operation):
         identifier = operation["id"]
         async with self.mutation:
+            build = self.watch.operation(identifier)
             (
                 await self.state.update_operation(
                     identifier, status="running", phase="planning"
@@ -532,11 +537,18 @@ class Host:
                     else "failed"
                 )
                 detail = self.redact(detail)
+                if build:
+                    detail = build.failure(detail)
                 await self.state.update_operation(
                     identifier, status=status, error=detail
                 )
-                if self.console is not None and status != "cancelled":
+                if build:
+                    build.finish(status, error=detail)
+                elif self.console is not None and status != "cancelled":
                     self._report_operation_failure(operation, detail)
+            else:
+                if build:
+                    build.finish("succeeded", result=result)
             finally:
                 self.cancellations.discard(identifier)
                 self.operation_identities.pop(identifier, None)
@@ -590,9 +602,12 @@ class Host:
             or not (installed or index_source(request.source))
         ):
             retained = None
+        build = self.watch.operation(operation)
         candidate = await self.packages.prepare(
-            name, request.source, request.config, retained=retained
+            name, request.source, request.config, retained=retained, watch=build
         )
+        if build:
+            build.candidate = candidate["id"]
         if self.config.revision != self.revision:
             raise PluginError(
                 "stale_plan", "Composition changed while preparing the candidate"
@@ -646,6 +661,17 @@ class Host:
     async def _dispatch(self, action, params, operation):
         (await self.refresh())
         name = params.get("id")
+        if self.watch.operation(operation) and (
+            name not in self.watch.targets()
+            or (
+                action == "reload"
+                and (
+                    not self.composition.plugins[name].enabled
+                    or (await self.state.plugin(name))["stopped"]
+                )
+            )
+        ):
+            raise PluginError("stale_plan", "Watch selection or runtime changed")
         if params.get("startup") and (await self.state.meta("forward_repair")):
             raise PluginError(
                 "forward_repair_required",
@@ -1569,6 +1595,16 @@ class Host:
                 self.orphans,
             )
         replacement = Graph(proposed, self.composition.bindings)
+        if build := self.watch.operation(operation):
+            target = build.operation["target"]
+            if any(
+                replacement.missing[member] for member in replacement.closure(target)
+            ):
+                raise PluginError(
+                    "dependency_unavailable",
+                    "Required service unavailable before watched reload",
+                    {"plugin_id": target},
+                )
         old_graph = self.graph
         old_gateway = self.gateway
         target_gateway = compile_gateway(self.composition, replacement)

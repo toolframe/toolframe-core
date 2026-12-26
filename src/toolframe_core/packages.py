@@ -521,7 +521,7 @@ class Packages:
             )
         return actual
 
-    async def _build(self, source, destination):
+    async def _build(self, source, destination, *, watch=None):
         source = Path(source)
         if source.is_dir():
             project = tomllib.loads((source / "pyproject.toml").read_text())
@@ -532,9 +532,13 @@ class Packages:
             if authoring or legacy_web:
                 from .authoring import prepare_source
 
+                if watch:
+                    watch.progress("web_prepare")
                 staged = destination.parent / "prepared-source"
                 await prepare_source(self, source, staged, project=project)
                 source = staged
+        if watch:
+            watch.progress("build")
         await command(
             self.uv,
             "--no-config",
@@ -553,12 +557,12 @@ class Packages:
             raise PluginError("build_invalid", "Build must produce exactly one wheel")
         return wheels[0]
 
-    async def capture(self, source, *, authoring=False):
+    async def capture(self, source, *, authoring=False, watch=None):
         # CLI builds can run without a host. Cover provider preparation and uv build.
         with cache_lock(self.root):
-            return await self._capture(source, authoring=authoring)
+            return await self._capture(source, authoring=authoring, watch=watch)
 
-    async def _capture(self, source, *, authoring):
+    async def _capture(self, source, *, authoring, watch):
         if authoring and (
             source.startswith("git+")
             or (
@@ -743,10 +747,16 @@ class Packages:
                     captured, source_hash = await asyncio.to_thread(
                         snapshot, path, self.root / "sources"
                     )
+                    if watch and source_hash != watch.source_hash:
+                        raise PluginError(
+                            "source_changed", "Source changed before capture"
+                        )
                     provenance.update(
                         kind="local", path=str(path), source_hash=source_hash
                     )
-                    wheel = await self._build(captured, temporary / "wheel")
+                    wheel = await self._build(
+                        captured, temporary / "wheel", watch=watch
+                    )
                 elif path.is_file() and path.suffix == ".whl":
                     wheel = temporary / path.name
                     shutil.copyfile(path, wheel)
@@ -935,10 +945,10 @@ class Packages:
         return await self.environment(artifacts, extra=extra, runtime_profile=profile)
 
     async def prepare(
-        self, identifier, source, config, *, retained=None, artifact=None
+        self, identifier, source, config, *, retained=None, artifact=None, watch=None
     ):
         if retained is None:
-            artifact = artifact or await self.capture(source)
+            artifact = artifact or await self.capture(source, watch=watch)
             environment = None
         else:
             # Lifecycle operations can reuse an installed immutable wheel even
@@ -977,7 +987,11 @@ class Packages:
                 "Entry point name differs from configured plugin ID",
             )
         if environment is None:
+            if watch:
+                watch.progress("environment")
             environment = await self.environment([artifact])
+        if watch:
+            watch.progress("validate")
 
         async def unavailable(method, params):
             raise PluginError(
