@@ -1013,6 +1013,9 @@ class Packages:
             "environment": environment,
             "definition": definition.model_dump(mode="json"),
             "documents": report["documents"],
+            **(
+                {"mcp_assets": report["mcp_assets"]} if report.get("mcp_assets") else {}
+            ),
             "config": config,
             "validation": {"preflight": "passed", "runtime": "not_run"},
         }

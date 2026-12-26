@@ -1,5 +1,6 @@
 """MCP-only admission. Protected MCP never inherits Dashboard public fallback."""
 
+import asyncio
 import math
 import secrets
 import time
@@ -19,6 +20,7 @@ class McpRequest:
 class McpAccess:
     def __init__(self, host):
         self.host = host
+        self.published = {}
         self.requests: dict[str, McpRequest] = {}
 
     def status(self):
@@ -170,43 +172,159 @@ class McpAccess:
                     "auth_unavailable",
                     "MCP authentication returned an invalid identity",
                 )
+        if (
+            self.requests.get(reference) is not request
+            or self.host.composition.mcp_access != policy
+            or self.host.runtimes.get(runtime.name) is not runtime
+        ):
+            raise PluginError("authentication_required", "MCP request context expired")
         if not actor.allows(scopes, self.host.access.catalog()):
             raise PluginError(
                 "forbidden", "MCP key does not grant this tool's permissions"
             )
         return actor
 
-    async def presentation(self, runtime, reference):
+    @staticmethod
+    def check_provider(resources, health):
+        advanced = any(
+            item.resource.kind != "mcp.tool"
+            or {"ui_uri", "result_format"} & item.resource.data.keys()
+            for item in resources
+        )
+        if advanced and health.get("mcp_contract") != 1:
+            raise PluginError(
+                "unsupported_resource", "The MCP provider does not support this catalog"
+            )
+
+        if any(
+            item.resource.kind == "mcp.resource_template" for item in resources
+        ) and (health.get("mcp_resource_templates") is not True):
+            raise PluginError(
+                "unsupported_resource",
+                "The MCP provider does not support resource templates",
+            )
+
+    def live_provider(self):
+        name = self.host.graph.providers.get("mcp")
+        runtime = self.host.runtimes.get(name)
+        if (
+            runtime
+            and runtime.health.get("mcp_list_changed") is True
+            and self.host.healthy_runtime(name)
+        ):
+            return runtime
+        return None
+
+    async def announce(self):
+        """Signal admission without waiting for any HTTP client or business call."""
+        runtime = self.live_provider()
+        if not runtime or not runtime.epoch or runtime.epoch != self.host.epoch:
+            return
+        try:
+            await runtime.worker.request(
+                "provider.published", {"epoch": runtime.epoch}, timeout=1
+            )
+        except Exception:  # noqa: BLE001 - delivery hints cannot roll back admission
+            self.host.log.warning("MCP catalog notification signal was unavailable")
+
+    def check_epoch(self, runtime, epoch):
+        if (
+            not epoch
+            or epoch != self.host.epoch
+            or epoch != runtime.epoch
+            or self.host.runtimes.get(runtime.name) is not runtime
+            or self.host.graph.providers.get("mcp") != runtime.name
+        ):
+            raise PluginError("stale_catalog", "MCP catalog is no longer active")
+
+    async def presentation(self, runtime, reference, epoch=None):
+        # Original providers send no epoch. The request still belongs to this worker.
+        selected = runtime.epoch if epoch is None else epoch
         actor = await self.resolve(runtime, reference)
+        self.check_epoch(runtime, selected)
         graph = self.host.graph
         catalog = self.host.access.catalog()
-        visible = []
-        for owned in graph.resources():
-            resource = owned.resource
-            if resource.kind != "mcp.tool":
-                continue
-            service = resource.data["service"]
-            definition = graph.definitions[owned.owner]
-            if service not in definition.services:
-                targets = [
-                    owner
-                    for owner, name in graph.bindings[owned.owner].values()
-                    if name == service
-                ]
-                if not targets:
-                    continue
-                definition = graph.definitions[targets[0]]
-            method = definition.services[service].methods[resource.data["method"]]
-            if method.audience == "business" and actor.allows(
-                (*resource.required_scopes, *method.required_scopes), catalog
-            ):
-                visible.append(owned.key)
+        visible = [
+            key
+            for key in self.published
+            if key in graph.mcp_scopes
+            and graph.mcp_available(key, self.host.healthy_runtime)
+            and actor.allows(graph.mcp_scopes[key], catalog)
+        ]
         policy = self.host.composition.mcp_access
         return {
             "principal": actor.model_dump(),
             "resources": visible,
             "issuer": f"toolframe:{self.host.composition.application.id}:{policy.auth_provider}",
         }
+
+    async def call(self, runtime, params):
+        epoch, key = params.get("epoch"), params.get("key")
+        self.check_epoch(runtime, epoch)
+        owned = self.published.get(key)
+        if not owned or key not in self.host.graph.mcp_scopes:
+            raise PluginError("resource_unavailable", "MCP resource is unavailable")
+        graph, resource = self.host.graph, owned.resource
+        data = resource.data
+        if params.get("method") != data.get("method"):
+            raise PluginError(
+                "undeclared_method", "MCP may call only the declared method"
+            )
+        actor = await self.resolve(
+            runtime,
+            params.get("access_context"),
+            scopes=graph.mcp_scopes[key],
+            activity=True,
+        )
+        # Authentication may yield across a policy update, reload or disconnect.
+        self.check_epoch(runtime, epoch)
+        if (
+            graph is not self.host.graph
+            or not graph.mcp_available(key, self.host.healthy_runtime)
+            or self.host.runtimes[owned.owner].generation != owned.generation
+        ):
+            raise PluginError("resource_unavailable", "MCP resource is unavailable")
+        payload = params.get("params", {})
+        if resource.kind == "mcp.resource" and payload != {}:
+            raise PluginError("invalid_input", "Reading a resource takes no arguments")
+        if resource.kind == "mcp.resource_template":
+            from toolframe_sdk.mcp import bind_template
+
+            if not isinstance(payload, dict) or payload.keys() != {"uri"}:
+                raise PluginError("invalid_input", "Expected a concrete resource URI")
+            payload = bind_template(data["uri_template"], payload["uri"])
+            if payload is None:
+                raise PluginError("invalid_input", "Invalid resource URI")
+        if resource.kind == "mcp.prompt":
+            from toolframe_sdk.mcp import McpPromptData
+
+            prompt = McpPromptData.model_validate(data)
+            if prompt.messages:
+                return prompt.render(payload)
+            prompt.bind(payload)
+        if resource.kind == "mcp.resource" and data.get("path"):
+            return graph.candidates[owned.owner]["mcp_assets"][resource.id]
+        root = self.host.begin_root(owned.owner, principal=actor)
+        root.read_only = resource.kind != "mcp.tool"
+
+        async def admitted():
+            try:
+                return await self.host.invoke(
+                    root,
+                    graph.mcp_targets[key],
+                    data["service"],
+                    data["method"],
+                    payload,
+                )
+            finally:
+                await self.host.end_root(root)
+
+        # A disconnect must not cancel an already admitted business operation.
+        task = asyncio.create_task(admitted())
+        task.add_done_callback(
+            lambda task: task.exception() if not task.cancelled() else None
+        )
+        return await asyncio.shield(task)
 
     async def manage(self, identity, action, params):
         if action == "policy":

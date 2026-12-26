@@ -16,7 +16,7 @@ Python code; process separation provides lifecycle and dependency isolation.
 | Storage provider | Plugin-owned stores, SQL transactions, migration history and mutation receipts. |
 | Object-store provider | Owner-scoped binary objects, bounded transfers and atomic publication. |
 | Dashboard provider | Shared Streamlit environment, navigation, page sessions and management presentation. |
-| FastMCP provider | MCP tool adapters and Streamable HTTP sessions. |
+| MCP provider | Streamable HTTP sessions and the selected MCP presentations. |
 | llms.txt provider | Composed index and explicitly declared package documents. |
 | Auth / Dashboard Auth | Credential and session ownership / login and password-management presentation. |
 | Business plugin | Domain operations, schema assets and optional page, tool and document contributions. |
@@ -191,10 +191,34 @@ completed reload does not trigger another cutover for the same failure. Health
 changes observed while that snapshot is being published schedule another update.
 
 Native Streamlit pages call business services through the SDK page bridge. MCP
-tools declare schemas and target business methods; the provider does not import
-business implementations. Catalog or schema changes replace the MCP provider and
-require explicit client reconnection. Unchanged tool metadata can permit a
-backend-only replacement without replacing that provider.
+tools declare schemas and target business methods. A provider advertising
+`mcp_contract: 1` in its health report can also serve declared resources,
+prompts and linked Apps. Core checks this capability before sending extended
+descriptors to a worker or draining the current workers. A provider that
+advertises `mcp_list_changed: true` can accept a new catalog in its current
+worker. Other providers restart when a descriptor or packaged asset changes.
+Replacing the provider itself or a required dependency ends its sessions.
+The provider receives only MCP descriptors. Core supplies packaged bytes
+and renders static prompts through authorized callbacks. Missing optional
+targets are withdrawn along with their paired UI. The business worker and
+all nested calls for a dynamic resource or prompt run under a read-only root.
+
+For a live provider, Core confirms `provider.published` only after a
+successful catalog commit, durable selection and admission of the cohort.
+Health withdrawals also publish the current selection. Staging, failed
+activation and recovery produce no change signal. Notification delivery runs
+outside the commit and never controls recovery. The provider rechecks the
+live GET credential for each publication and compares only the descriptors
+visible to that caller. A changed resource template invalidates the resource
+list along with the template list.
+
+URI templates require the provider's `mcp_resource_templates: true` health
+flag. Core checks for overlaps across the full configured catalog before
+filtering by availability or identity. It accepts only a concrete URI for a
+template callback, verifies the live method and resource grants, then binds
+that URI against the selected declaration. Only the decoded variables reach
+the read-only method. A resource identifier never selects a file or network
+destination.
 
 The llms provider serves explicitly declared package documents. It does not scan
 repositories for arbitrary Markdown. Withdrawal removes the owning plugin's

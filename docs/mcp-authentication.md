@@ -65,13 +65,16 @@ Back up the plugin's consistent managed store with the application's other data.
 
 Core validates the external bearer key and exchanges it for an opaque, in-memory
 request credential bound to the active MCP provider instance and current MCP
-policy. The private FastMCP listener accepts only that credential, resolves it
+policy. The private MCP listener accepts only that credential, resolves it
 through core, and carries it back in resource callbacks. External context headers
 are stripped. Contexts are removed when their HTTP request/stream finishes.
 
-Discovery lists only tools allowed by both resource and target-method scopes.
-Core independently checks both scopes, expiry and revocation before admitting a
-tool call. Nested service calls inherit that principal. Successful admissions
+Core filters tools, resources and prompts by the current catalog and caller.
+A UI and its linked tool both require the union of the UI, tool and method
+scopes. Every read, prompt request and tool call checks the active provider
+generation, catalog epoch, binding, scopes, expiry and revocation again.
+Static content follows the same path. Dynamic reads and prompts require
+read-only business methods. Nested service calls inherit that principal. Successful admissions
 update last use; authentication, listing and denied calls do not. Already admitted
 roots finish. Stateful legacy MCP sessions bind to the key record and cannot be
 used by a different key; every GET, POST and DELETE still authenticates.
