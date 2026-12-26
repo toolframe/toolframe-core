@@ -88,7 +88,9 @@ class SourceWatch:
 
     async def _hash(self, name, root):
         try:
-            value = digest(await asyncio.to_thread(source_files, root))
+            value = digest(
+                await asyncio.to_thread(source_files, root, home=self.host.home)
+            )
         except OSError, PluginError, UnicodeError:
             if name not in self._unreadable:
                 self._unreadable.add(name)

@@ -384,3 +384,28 @@ async def test_output_rejects_aliases_and_concurrent_writers_and_releases_lease(
     assert host.watch.output.stream is None
     second.open(path, ())
     second.close()
+
+
+async def test_project_at_app_home_does_not_rebuild_its_own_lock(tmp_path):
+    home = fixture_source(tmp_path, "alpha")
+    configure(home, alpha=PluginRequest(source="path:.", enabled=True))
+    path = tmp_path / "events.jsonl"
+    host = await Host.create(home)
+    try:
+        host.watch.configure("alpha", False, events=path)
+        await host.start()
+        assert host.healthy_runtime("alpha")
+        assert (home / "toolframe.lock").is_file()
+        await asyncio.sleep(0.4)
+        assert not events(path, "progress")
+        # A different file with the same name is still part of the project.
+        (home / "fixture/toolframe.lock").write_text("source data")
+        await until(lambda: events(path, "result"), timeout=30)
+        (success,) = events(path, "result")
+        assert success["status"] == "succeeded"
+        await asyncio.sleep(0.4)
+        assert {row["operation_id"] for row in events(path, "progress")} == {
+            success["operation_id"]
+        }
+    finally:
+        await host.close()

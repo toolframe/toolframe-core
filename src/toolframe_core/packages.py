@@ -97,7 +97,10 @@ async def command(*arguments, cwd=None, timeout=300):
     return output
 
 
-def source_files(root):
+def source_files(root, *, home=None):
+    # A plugin project can contain the app itself. Publishing a candidate
+    # rewrites its lock, which cannot be an input to the next candidate.
+    app_lock = home / "toolframe.lock" if home is not None else None
     patterns = []
     ignore = root / ".toolframeignore"
     if ignore.is_file():
@@ -113,7 +116,8 @@ def source_files(root):
             path = Path(directory) / name
             relative = path.relative_to(root).as_posix()
             if (
-                name in IGNORED
+                path == app_lock
+                or name in IGNORED
                 or name.endswith((".pyc", ".pyo"))
                 or any(fnmatch.fnmatch(relative, p) for p in patterns)
             ):
@@ -134,13 +138,13 @@ def source_files(root):
     return files
 
 
-def snapshot(root, destination):
+def snapshot(root, destination, *, home=None):
     root = root.resolve()
     if not (root / "pyproject.toml").is_file():
         raise PluginError(
             "source_invalid", "Local/Git plugin must contain pyproject.toml"
         )
-    before = source_files(root)
+    before = source_files(root, home=home)
     identifier = digest(before)
     target = destination / identifier
     with tempfile.TemporaryDirectory(dir=destination, prefix="capture-") as temporary:
@@ -150,7 +154,7 @@ def snapshot(root, destination):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((root / name).read_bytes())
             path.chmod(0o755 if executable else 0o644)
-        if before != source_files(copied) or before != source_files(root):
+        if before != source_files(copied) or before != source_files(root, home=home):
             raise PluginError(
                 "source_changed", "Source changed during capture; validate again"
             )
@@ -738,7 +742,7 @@ class Packages:
                             "Authoring discovery requires a wheel file, not a source directory",
                         )
                     captured, source_hash = await asyncio.to_thread(
-                        snapshot, path, self.root / "sources"
+                        snapshot, path, self.root / "sources", home=self.home
                     )
                     if watch and source_hash != watch.source_hash:
                         raise PluginError(

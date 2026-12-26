@@ -213,7 +213,9 @@ snapshot per stable edit, prepares declared Web assets in staging, builds a
 wheel and validates it. Edits made during the build are checked on the next pass.
 A failed digest waits for another edit. For project-specific generated files,
 add relative patterns to `.toolframeignore`. Core already excludes `build/`,
-`dist/`, `node_modules/` and its private runtime directories.
+`dist/`, `node_modules/` and its private runtime directories. If the project
+contains the application home, Core also excludes that app's generated
+`toolframe.lock` from both source snapshots and watch checks.
 
 On Ctrl+C, Core stops polling and cancels in-flight watch preparation, including
 its build subprocesses. A replacement that has reached disposal finishes through
