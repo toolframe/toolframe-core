@@ -154,6 +154,7 @@ def _plugins(host, rows, candidates):
 
 def _tools(host, plugins, catalog):
     graph = host.graph
+    mcp_scopes = getattr(graph, "mcp_scopes", {})
     publication = host.publication.get("mcp", {})
     published = set()
     if (
@@ -189,9 +190,12 @@ def _tools(host, plugins, catalog):
                 if target
                 else None
             )
-            scopes = set(resource.required_scopes)
-            if spec:
-                scopes.update(spec.required_scopes)
+            scopes = mcp_scopes.get(f"{owner}/{resource.kind}/{resource.id}")
+            if scopes is None:
+                # Older graphs expose only the tool and method declarations.
+                scopes = resource.required_scopes + (
+                    spec.required_scopes if spec else ()
+                )
             output = data.get("output_schema")
             yield Tool(
                 name=_tool_name(owner, resource.id),
@@ -199,7 +203,7 @@ def _tools(host, plugins, catalog):
                 target_owner=target,
                 service=service,
                 method=method,
-                required_scopes=sorted(scopes),
+                required_scopes=sorted(set(scopes)),
                 read_only=spec.read_only if spec else None,
                 input_schema=_schema(data.get("input_schema", {"type": "object"})),
                 output_schema=_schema(output)

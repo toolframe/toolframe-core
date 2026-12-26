@@ -115,7 +115,9 @@ operations.
   Internal methods require a plugin dependency. Only `public_api` methods
   also expose a public business route. Sensitive schema fields are omitted.
 - `tools` describes selected MCP declarations, including the owner, target
-  owner, combined resource and method scopes, read-only flag and wire schemas.
+  owner, read-only flag and wire schemas. Each tool's `required_scopes` lists
+  the effective MCP requirements, including any scopes added by a paired UI
+  resource. The target method retains its own declared scopes in `methods`.
   A missing binding has no target or read-only classification. `published`
   checks the acknowledged catalog generation and provider health. An MCP key
   has its own grants. Query the public MCP endpoint to check that key's view.

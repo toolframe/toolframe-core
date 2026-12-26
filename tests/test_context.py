@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 from jsonschema import Draft202012Validator
 from test_cli import initialized_home, install_client
 from test_diagnostics import candidate
@@ -84,9 +85,8 @@ def test_context_passes_exact_filters(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {"schema_version": 1}
 
 
-async def test_context_joins_selected_cross_plugin_contracts_without_loading_code(
-    tmp_path,
-):
+@pytest.fixture
+def context_host(tmp_path):
     service = candidate("db")
     definition = service["definition"]
     definition["authorization"]["scopes"] = {"db.read": {"title": "Read"}}
@@ -115,10 +115,21 @@ async def test_context_joins_selected_cross_plugin_contracts_without_loading_cod
                 kind="mcp.tool",
                 data={"service": "db.service", "method": "read"},
             ),
+            Resource(
+                id="local",
+                kind="mcp.tool",
+                data={"service": "app.service", "method": "read"},
+            ),
         ),
     )
     app["definition"]["resources"][0]["required_scopes"] = ["app.use"]
-    app["definition"]["authorization"]["scopes"] = {"app.use": {"title": "Search"}}
+    app["definition"]["authorization"]["scopes"] = {
+        "app.use": {"title": "Search"},
+        "app.preview": {"title": "Preview"},
+    }
+    app["definition"]["services"]["app.service"]["methods"]["read"].update(
+        audience="business", required_scopes=["app.use"]
+    )
     broken = candidate(
         "broken", requires={"missing": Requirement(service="no.service")}
     )
@@ -173,6 +184,13 @@ async def test_context_joins_selected_cross_plugin_contracts_without_loading_cod
     host.access = Access(host)
     host.redact = lambda obj: Host.redact(host, obj)
     host.healthy_runtime = lambda n: n in host.runtimes
+    return host
+
+
+async def test_context_joins_selected_cross_plugin_contracts_without_loading_code(
+    tmp_path, context_host
+):
+    host = context_host
     actor = Principal(
         kind="password",
         credential_id="hidden-credential",
@@ -210,3 +228,31 @@ async def test_context_joins_selected_cross_plugin_contracts_without_loading_cod
     host.epoch = "pending"
     assert not (await context.snapshot(host, actor))["tools"][0]["published"]
     assert not (await context.snapshot(host, actor, tool="unknown"))["plugins"]
+
+
+@pytest.mark.parametrize(
+    ("effective", "expected"),
+    [
+        (
+            ("db.read", "app.use", "app.preview", "db.read"),
+            ["app.preview", "app.use", "db.read"],
+        ),
+        ((), []),
+    ],
+    ids=["paired-ui", "explicitly-empty"],
+)
+async def test_context_uses_effective_tool_scopes_without_changing_method_scopes(
+    context_host, effective, expected
+):
+    context_host.graph.mcp_scopes = {
+        "app/mcp.tool/find": effective,
+        "app/mcp.tool/local": ("app.use",),
+    }
+    result = await context.snapshot(context_host, Principal(kind="operator"))
+    tools = {t["name"]: t for t in result["tools"]}
+    assert tools["app__find"]["required_scopes"] == expected
+    assert tools["app__find"]["published"]
+    assert tools["app__local"]["required_scopes"] == ["app.use"]
+    methods = {m["service"]: m for m in result["methods"]}
+    assert methods["db.service"]["required_scopes"] == ["db.read"]
+    assert methods["app.service"]["required_scopes"] == ["app.use"]
