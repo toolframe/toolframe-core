@@ -403,7 +403,7 @@ class PostgresCoreState:
             "filters": filters,
         }
 
-    async def reconcile_startup(self, host_run):
+    async def reconcile_startup(self, host_run, *, preserve_stops=()):
         await self.connection.execute(
             "UPDATE operations SET status='interrupted',updated=%s WHERE status IN ('queued','running','cancelling')",
             (time.time(),),
@@ -417,4 +417,5 @@ class PostgresCoreState:
                     "previous_observation": plugin["runtime"],
                 },
             )
-        await self.connection.execute("UPDATE plugins SET stopped=FALSE")
+            if plugin["stopped"] and plugin["id"] not in preserve_stops:
+                await self.stopped(plugin["id"], False)

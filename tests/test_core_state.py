@@ -121,6 +121,14 @@ async def test_journal_contract_and_restart(journal, tmp_path):
         await reopened.close()
 
 
+async def test_reconcile_preserves_only_watched_manual_stops(journal):
+    for name in ("watched", "other"):
+        await journal.stopped(name, True)
+    await journal.reconcile_startup("new-host-run", preserve_stops={"watched"})
+    assert (await journal.plugin("watched"))["stopped"]
+    assert not (await journal.plugin("other"))["stopped"]
+
+
 async def test_concurrent_idempotency_and_stable_history(journal):
     values = await asyncio.gather(
         *(journal.new_operation("reload", "alpha", {}, "same") for _ in range(12))

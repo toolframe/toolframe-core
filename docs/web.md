@@ -74,6 +74,15 @@ For an already running application, use normal `plugin add`, `validate`, `enable
 installing a prepared wheel never compiles browser assets. Keep current policy
 and data when extending an application.
 
+### Watch the Notes project
+
+For local editing, set `source = "path:plugins/notes"` under `[plugins.notes]`
+in the example above. Keep the Web and SQLite providers installed. Run
+`toolframe --home ./notes-app serve --watch notes`, then edit the Python service,
+templates or files declared in `web-assets.toml`. Each stable snapshot runs Web
+preparation once in staging. After a successful reload, refresh the page to see
+the new document and assets. See [watch progress and JSONL events](operations.md#follow-a-rebuild).
+
 ## Select the root explicitly
 
 Schema version 1 retains the existing Dashboard-at-root behavior. Version 2 has

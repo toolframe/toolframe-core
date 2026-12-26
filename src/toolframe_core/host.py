@@ -31,7 +31,7 @@ from .graph import PRESENTATION_KINDS, PRESENTATIONS, Graph
 from .lockfile import write_lock
 from .mcp_access import McpAccess
 from .network import bind_host
-from .packages import Packages, floating_index_source, index_source, source_files
+from .packages import Packages, floating_index_source, index_source
 from .plugin_settings import (
     check_plugin_request,
     effective_config,
@@ -43,6 +43,7 @@ from .selection import prepare_selection
 from .service_logging import ServiceLogger
 from .state import CoreState, StateSettings
 from .stores import RetainedStores
+from .watch import SourceWatch
 from .web_access import WebAccess
 
 
@@ -209,6 +210,7 @@ class Host:
         self.operations = {}
         self.cancellations = set()
         self.tasks = []
+        self.watch = SourceWatch(self)
         self.closing = False
         self._closed = False
         self.clean_shutdown = False
@@ -249,7 +251,10 @@ class Host:
                 "Worker history belongs to another node; verify cleanup before recovery",
             )
         await self.reconcile_workers()
-        (await self.state.reconcile_startup(self.host_run))
+        await self.state.reconcile_startup(
+            self.host_run,
+            preserve_stops=await self.watch.seed() if not self.scratch else (),
+        )
         (await self.state.set_meta("host_run", self.host_run))
         await self.state.set_meta("host_node", node)
         await self.manager.start()
@@ -263,7 +268,7 @@ class Host:
         if not self.scratch:
             self.tasks = [
                 asyncio.create_task(self._health_loop()),
-                asyncio.create_task(self._watch_loop()),
+                asyncio.create_task(self.watch.run()),
                 asyncio.create_task(self._exit_loop()),
             ]
             if self.state.settings.backend == "postgresql":
@@ -378,6 +383,7 @@ class Host:
             return
         self.closing = True
         self.changed.set()
+        self.watch.stop()
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
@@ -397,6 +403,7 @@ class Host:
                 await self.manager.close()
                 clean = not self.orphans and not self.worker_owners
         finally:
+            self.watch.output.close()
             self.lock.close()
             await self.state.close(clean=clean)
             self._closed = True
@@ -480,6 +487,8 @@ class Host:
 
     async def phase(self, operation, phase, result=None):
         (await self.state.update_operation(operation, phase=phase, result=result))
+        if build := self.watch.operation(operation):
+            build.progress(phase)
 
     def check_cancel(self, operation):
         if operation in self.cancellations:
@@ -488,6 +497,7 @@ class Host:
     async def _operate(self, operation):
         identifier = operation["id"]
         async with self.mutation:
+            build = self.watch.operation(identifier)
             (
                 await self.state.update_operation(
                     identifier, status="running", phase="planning"
@@ -528,11 +538,18 @@ class Host:
                     else "failed"
                 )
                 detail = self.redact(detail)
+                if build:
+                    detail = build.failure(detail)
                 await self.state.update_operation(
                     identifier, status=status, error=detail
                 )
-                if self.console is not None and status != "cancelled":
+                if build:
+                    build.finish(status, error=detail)
+                elif self.console is not None and status != "cancelled":
                     self._report_operation_failure(operation, detail)
+            else:
+                if build:
+                    build.finish("succeeded", result=result)
             finally:
                 self.cancellations.discard(identifier)
                 self.operation_identities.pop(identifier, None)
@@ -586,9 +603,17 @@ class Host:
             or not (installed or index_source(request.source))
         ):
             retained = None
-        candidate = await self.packages.prepare(
-            name, request.source, request.config, retained=retained
+        build = self.watch.operation(operation)
+        if build:
+            self.check_cancel(operation)
+        preparation = self.packages.prepare(
+            name, request.source, request.config, retained=retained, watch=build
         )
+        candidate = (
+            await self.watch.prepare(preparation) if build else await preparation
+        )
+        if build:
+            build.candidate = candidate["id"]
         if self.config.revision != self.revision:
             raise PluginError(
                 "stale_plan", "Composition changed while preparing the candidate"
@@ -642,6 +667,17 @@ class Host:
     async def _dispatch(self, action, params, operation):
         (await self.refresh())
         name = params.get("id")
+        if self.watch.operation(operation) and (
+            name not in self.watch.targets()
+            or (
+                action == "reload"
+                and (
+                    not self.composition.plugins[name].enabled
+                    or (await self.state.plugin(name))["stopped"]
+                )
+            )
+        ):
+            raise PluginError("stale_plan", "Watch selection or runtime changed")
         if params.get("startup") and (await self.state.meta("forward_repair")):
             raise PluginError(
                 "forward_repair_required",
@@ -891,6 +927,11 @@ class Host:
             proposed = {}
             for member, request in self.composition.plugins.items():
                 self.check_cancel(operation)
+                if (
+                    params.get("startup")
+                    and (await self.state.plugin(member))["stopped"]
+                ):
+                    continue
                 if request.enabled:
                     with _plugin_error_context(member):
                         proposed[member] = (
@@ -902,8 +943,9 @@ class Host:
                             if approved
                             else await self._prepare(member, operation, installed=True)
                         )
-            for member in self.composition.plugins:
-                await self.state.stopped(member, False)
+            if not params.get("startup"):
+                for member in self.composition.plugins:
+                    await self.state.stopped(member, False)
             changed = {
                 member
                 for member in proposed.keys() | self.graph.candidates.keys()
@@ -1559,6 +1601,16 @@ class Host:
                 self.orphans,
             )
         replacement = Graph(proposed, self.composition.bindings)
+        if build := self.watch.operation(operation):
+            target = build.operation["target"]
+            if any(
+                replacement.missing[member] for member in replacement.closure(target)
+            ):
+                raise PluginError(
+                    "dependency_unavailable",
+                    "Required service unavailable before watched reload",
+                    {"plugin_id": target},
+                )
         old_graph = self.graph
         old_gateway = self.gateway
         target_gateway = compile_gateway(self.composition, replacement)
@@ -2641,55 +2693,6 @@ class Host:
                             )
                         )
                 await self.publish()
-
-    async def _watch_loop(self):
-        seen, pending = {}, {}
-        while True:
-            await asyncio.sleep(self.composition.runtime.watch_debounce_ms / 1000)
-            if self.mutation.locked():
-                continue
-            for name, request in list(self.composition.plugins.items()):
-                if not request.watch or request.source.startswith(
-                    ("git+", "https://", "pypi:")
-                ):
-                    continue
-                root = (self.home / request.source.removeprefix("path:")).resolve()
-                if not root.is_dir():
-                    continue
-                try:
-                    current = digest(await asyncio.to_thread(source_files, root))
-                except OSError, PluginError:
-                    continue
-                if name not in seen:
-                    candidate_id = (await self.state.plugin(name))["last_candidate"]
-                    seen[name] = (
-                        (await self.state.candidate(candidate_id))["source"].get(
-                            "source_hash", current
-                        )
-                        if candidate_id
-                        else current
-                    )
-                if current == seen[name]:
-                    pending.pop(name, None)
-                    continue
-                observed, since = pending.get(name, (None, 0))
-                if current != observed:
-                    pending[name] = (current, time.monotonic())
-                    continue
-                if (
-                    time.monotonic() - since
-                    < self.composition.runtime.watch_debounce_ms / 1000
-                ):
-                    continue
-                seen[name] = current
-                pending.pop(name, None)
-                action = (
-                    "reload"
-                    if request.enabled
-                    and not (await self.state.plugin(name))["stopped"]
-                    else "validate"
-                )
-                (await self.submit(action, {"id": name, "watch": True}))
 
     def redact_composition(self, value):
         """Protect the exported snapshot even before desired state is refreshed."""

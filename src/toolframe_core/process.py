@@ -49,6 +49,7 @@ class WorkerProcess:
     ):
         self.process = process
         self.expected_exit = False
+        self.activation_confirmed = False
         self.logs = deque(maxlen=200)
         self.log_callback = log_callback
         self.service_log = service_log
@@ -176,6 +177,8 @@ class WorkerProcess:
                 raise
             safe = redact(error.as_dict(), self.private_values)
             raise PluginError(error.code, safe["message"], safe["details"]) from None
+        if method == "runtime.activate":
+            self.activation_confirmed = True
         if method == "runtime.describe":
             self.framed_logs = result.get("framed_logs") is True
         elif self.private_values and method in {"runtime.activate", "runtime.health"}:
@@ -204,7 +207,13 @@ class WorkerProcess:
         self.expected_exit = True
         if self.process.returncode is None:
             if activated:
-                await self.request("runtime.dispose", timeout=timeout)
+                try:
+                    await self.request("runtime.dispose", timeout=timeout)
+                except PluginError as error:
+                    # The SDK has no instance to dispose if the factory failed
+                    # to load. Still require EOF, a clean exit and no descendants.
+                    if self.activation_confirmed or error.code != "not_active":
+                        raise
             self.process.stdin.close()
             try:
                 await asyncio.wait_for(self.process.wait(), timeout)

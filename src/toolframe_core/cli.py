@@ -149,6 +149,21 @@ def parser():
 
     serve = commands.add_parser("serve")
     _add_json_option(serve)
+    watch = serve.add_mutually_exclusive_group()
+    watch.add_argument(
+        "--watch", metavar="PLUGIN_ID", help="Watch only this local plugin for this run"
+    )
+    watch.add_argument(
+        "--watch-all",
+        action="store_true",
+        help="Watch all local plugin projects for this run",
+    )
+    serve.add_argument(
+        "--watch-events",
+        type=Path,
+        metavar="PATH",
+        help="Append watch progress and results to a JSONL file outside the source tree",
+    )
     serve.add_argument(
         "--host",
         type=bind_host,
@@ -620,15 +635,17 @@ def _require_application_home(config):
     )
 
 
-def _serve(config, *, listen_host=None):
+def _serve(config, **options):
     try:
-        return asyncio.run(_serve_async(config, listen_host=listen_host))
+        return asyncio.run(_serve_async(config, **options))
     except KeyboardInterrupt:
         # An interrupt before the server takes ownership, or a forced second one.
         return 130
 
 
-async def _serve_async(config, *, listen_host=None):
+async def _serve_async(
+    config, *, listen_host=None, watch=None, watch_all=False, watch_events=None
+):
     # Host owns the invalid-config fallback and is the only host constructed by
     # the CLI. Its application is therefore the source of the listen address.
     from contextlib import ExitStack
@@ -638,6 +655,10 @@ async def _serve_async(config, *, listen_host=None):
     from .host import Host
     from .service_logging import console_logging
 
+    if watch_events is not None:
+        from .watch_events import check_destination
+
+        check_destination(config.home, watch_events)
     control = await Host.create(config.home, listen_host=listen_host)
     with ExitStack() as outputs:
         try:
@@ -646,6 +667,7 @@ async def _serve_async(config, *, listen_host=None):
                 console_logging(settings, home=control.home, redact=control.redact)
             )
             control.attach_console(console)
+            control.watch.configure(watch, watch_all, events=watch_events)
             if control.configuration_error:
                 console.warning(
                     "Application not ready: configuration is missing or invalid. "
@@ -859,7 +881,13 @@ def run(arguments):
                 f"Skill refresh skipped: {error}. Use skill install to retry.",
                 file=sys.stderr,
             )
-        return _serve(config, listen_host=arguments.host)
+        return _serve(
+            config,
+            listen_host=arguments.host,
+            watch=arguments.watch,
+            watch_all=arguments.watch_all,
+            watch_events=arguments.watch_events,
+        )
 
     if arguments.command == "context" and arguments.schema:
         from .context import Context
