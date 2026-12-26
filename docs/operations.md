@@ -183,9 +183,26 @@ Intel companion wheels do not add cache paths to `toolframe.toml`; explicit loca
 wheels with the same filename take precedence for plugin resolution. See
 [runtime preparation](runtime.md#package-sources-and-companion-wheels).
 
-Set `watch=true` on a local plugin to enable stable, debounced validation and
-reload. Watch does not enable disabled or manually stopped plugins, migrate
-existing data, force termination or restart Core.
+### Watch local sources
+
+Choose the sources for one `serve` run, or set `watch = true` on individual
+plugins in `toolframe.toml` for a persistent default.
+
+```sh
+toolframe --home ./my-app serve --watch notes
+toolframe --home ./my-app serve --watch-all
+```
+
+Each flag replaces the TOML selection for this run. Use one at a time. A target
+must have a local project directory with `pyproject.toml`, for example
+`source = "path:plugins/notes"`. A single invalid target stops startup.
+`--watch-all` reports skipped wheels, remote sources and missing projects.
+Neither flag changes the configured sources, package versions or watch settings.
+
+Core waits for stable content before rebuilding. It reloads enabled plugins and
+only validates disabled or manually stopped ones. A watched plugin stays stopped
+across a restart until you explicitly resume it. Watch never migrates existing
+data, forces termination or restarts Core.
 
 ### Plugin environment settings
 

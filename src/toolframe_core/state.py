@@ -222,5 +222,7 @@ class CoreState:
     async def operation_page(self, params=None):
         return await self._call("operation_page", params)
 
-    async def reconcile_startup(self, host_run):
-        return await self._call("reconcile_startup", host_run)
+    async def reconcile_startup(self, host_run, *, preserve_stops=()):
+        return await self._call(
+            "reconcile_startup", host_run, preserve_stops=preserve_stops
+        )
