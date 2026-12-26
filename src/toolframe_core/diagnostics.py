@@ -9,7 +9,9 @@ from toolframe_sdk import PluginDefinition
 from .graph import PRESENTATIONS, Graph
 
 
-def dependency_snapshot(graph, plugins, candidates, bindings, cordis, publication):
+def dependency_snapshot(
+    graph, plugins, candidates, bindings, cordis, publication, *, live_mcp=False
+):
     definitions = {
         name: PluginDefinition.model_validate(candidate["definition"])
         for name, candidate in candidates.items()
@@ -155,7 +157,7 @@ def dependency_snapshot(graph, plugins, candidates, bindings, cordis, publicatio
                     graph.binding_preferences,
                 )
             )
-            affected = graph.affected(replacement, {name})
+            affected = graph.affected(replacement, {name}, live_mcp=live_mcp)
             dependents = graph.dependents({name}) - {name}
             presentations = [
                 {

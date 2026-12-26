@@ -263,7 +263,7 @@ class Graph:
             ]
         )
 
-    def affected(self, replacement, changed):
+    def affected(self, replacement, changed, *, live_mcp=False):
         result = self.dependents(changed) | replacement.dependents(changed)
         for kind, resource_kind in (
             ("dashboard", "dashboard.page"),
@@ -280,7 +280,11 @@ class Graph:
                     for graph in (self, replacement)
                     if kind in graph.providers
                 }
-        if self.descriptor_digest(
+        # A live provider still restarts when it or one of its dependencies changes.
+        retain = live_mcp and self.providers.get("mcp") == replacement.providers.get(
+            "mcp"
+        )
+        if not retain and self.descriptor_digest(
             PRESENTATION_KINDS["mcp"]
         ) != replacement.descriptor_digest(PRESENTATION_KINDS["mcp"]):
             result |= {

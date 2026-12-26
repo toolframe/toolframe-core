@@ -1107,7 +1107,13 @@ class Host:
             "candidates": {
                 member: candidate["id"] for member, candidate in proposed.items()
             },
-            "affected": sorted(self.graph.affected(replacement, changed)),
+            "affected": sorted(
+                self.graph.affected(
+                    replacement,
+                    changed,
+                    live_mcp=self.mcp_access.live_provider() is not None,
+                )
+            ),
             "missing_dependencies": {
                 member: missing
                 for member, missing in replacement.missing.items()
@@ -1592,7 +1598,9 @@ class Host:
             and name not in self.runtimes
         }
         self.optional_failures = {}
-        affected = old_graph.affected(replacement, changed)
+        affected = old_graph.affected(
+            replacement, changed, live_mcp=self.mcp_access.live_provider() is not None
+        )
         for pending in self.schema_events:
             owner = pending["owner"]
             provider = pending.get("provider")
@@ -1778,7 +1786,7 @@ class Host:
             (await self.phase(operation, "activating"))
             await self._register_set(set(proposed) - self.registered)
             (await self.phase(operation, "publishing"))
-            await self.publish(gateway=target_gateway)
+            await self.publish(gateway=target_gateway, announce=False)
             for name, candidate in proposed.items():
                 (await self.save_candidate(candidate))
                 if (await self.state.plugin(name))["current_candidate"] != candidate[
@@ -1828,7 +1836,7 @@ class Host:
             (await self.phase(operation, "recovering"))
             try:
                 await self._register_set(recover - self.registered)
-                await self.publish(gateway=old_gateway)
+                await self.publish(gateway=old_gateway, announce=False)
                 await self._resume(recover)
                 for name in recover:
                     old = old_graph.candidates[name]
@@ -1865,6 +1873,9 @@ class Host:
                 "Business services are selected; failed presentation entrances remain unavailable",
                 failures,
             )
+
+        # Only successful admission and durable selection can trigger change hints.
+        await self.mcp_access.announce()
 
     async def prepare_provider(self, candidate, resources):
         async def unavailable(method, params):
@@ -1940,7 +1951,7 @@ class Host:
         validate_web_catalogs(gateway, resources, catalogs, graph)
         return catalogs
 
-    async def publish(self, *, gateway=None):
+    async def publish(self, *, gateway=None, announce=True):
         # This snapshot includes health changes already observed, including those
         # repaired by a reload. A new failure during publication queues another pass.
         self.health_publication_pending = False
@@ -2036,6 +2047,10 @@ class Host:
                     "error": str(error),
                 }
         self.gateway = gateway
+        if announce and not any(
+            item["state"] == "failed" for item in self.publication.values()
+        ):
+            await self.mcp_access.announce()
 
     async def write_lock(self):
         await write_lock(self.home, self.state, self.composition, self.revision)
@@ -2835,6 +2850,7 @@ class Host:
             self.composition.bindings,
             cordis,
             self.publication,
+            live_mcp=self.mcp_access.live_provider() is not None,
         )
         return self.redact(
             {

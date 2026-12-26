@@ -194,14 +194,23 @@ Native Streamlit pages call business services through the SDK page bridge. MCP
 tools declare schemas and target business methods. A provider advertising
 `mcp_contract: 1` in its health report can also serve declared resources,
 prompts and linked Apps. Core checks this capability before sending extended
-descriptors to a worker or draining the current workers. A
-change to a descriptor, UI link, prompt or packaged asset replaces the MCP
-provider and requires client reconnection. Backend-only replacement with the
-same catalog can preserve its sessions. The provider receives only MCP
-descriptors. Core supplies packaged bytes and renders static prompts through
-authorized callbacks. Missing optional targets are withdrawn along with their
-paired UI. The business worker and all nested calls for a dynamic resource or
-prompt run under a read-only root.
+descriptors to a worker or draining the current workers. A provider that
+advertises `mcp_list_changed: true` can accept a new catalog in its current
+worker. Other providers restart when a descriptor or packaged asset changes.
+Replacing the provider itself or a required dependency ends its sessions.
+The provider receives only MCP descriptors. Core supplies packaged bytes
+and renders static prompts through authorized callbacks. Missing optional
+targets are withdrawn along with their paired UI. The business worker and
+all nested calls for a dynamic resource or prompt run under a read-only root.
+
+For a live provider, Core confirms `provider.published` only after a
+successful catalog commit, durable selection and admission of the cohort.
+Health withdrawals also publish the current selection. Staging, failed
+activation and recovery produce no change signal. Notification delivery runs
+outside the commit and never controls recovery. The provider rechecks the
+live GET credential for each publication and compares only the descriptors
+visible to that caller. A changed resource template invalidates the resource
+list along with the template list.
 
 URI templates require the provider's `mcp_resource_templates: true` health
 flag. Core checks for overlaps across the full configured catalog before

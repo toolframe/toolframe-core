@@ -424,3 +424,60 @@ async def test_core_rebinds_template_after_live_authorization():
     with pytest.raises(PluginError):
         await access.call(provider, request)
     assert host.invoke.await_count == 1
+
+
+def test_live_catalog_retains_only_an_unchanged_capable_provider():
+    earlier, later = graph(), graph(text="A new {topic}")
+    assert earlier.affected(later, {"notes"}) == {"notes", "gateway"}
+    assert earlier.affected(later, {"notes"}, live_mcp=True) == {"notes"}
+    assert earlier.affected(later, {"gateway", "notes"}, live_mcp=True) == {
+        "notes",
+        "gateway",
+    }
+    without = Graph({"notes": candidate()}, {})
+    assert earlier.affected(without, {"gateway"}, live_mcp=True) == {"gateway"}
+
+
+async def test_only_the_admitted_live_provider_gets_a_matching_publication_signal():
+    runtime = SimpleNamespace(
+        name="gateway", epoch="old", health={}, worker=AsyncMock()
+    )
+    host = SimpleNamespace(
+        graph=graph(),
+        runtimes={"gateway": runtime},
+        epoch="current",
+        healthy_runtime=lambda _: True,
+        log=SimpleNamespace(warning=lambda *_: None),
+    )
+    access = McpAccess(host)
+    await access.announce()
+    runtime.health["mcp_list_changed"] = True
+    await access.announce()
+    runtime.worker.request.assert_not_called()
+    runtime.epoch = "current"
+    await access.announce()
+    runtime.worker.request.assert_awaited_once_with(
+        "provider.published", {"epoch": "current"}, timeout=1
+    )
+    host.healthy_runtime = lambda _: False
+    await access.announce()
+    assert runtime.worker.request.await_count == 1
+
+
+async def test_announcement_timeout_never_rolls_back_selection():
+    runtime = SimpleNamespace(
+        name="gateway",
+        epoch="e",
+        health={"mcp_list_changed": True},
+        worker=SimpleNamespace(request=AsyncMock(side_effect=TimeoutError)),
+    )
+    host = SimpleNamespace(
+        graph=graph(),
+        runtimes={"gateway": runtime},
+        epoch="e",
+        healthy_runtime=lambda _: True,
+        log=SimpleNamespace(warning=lambda *_: None),
+    )
+    await McpAccess(host).announce()
+    runtime.worker.request.assert_awaited_once()
+    assert runtime.epoch == host.epoch == "e"

@@ -204,6 +204,29 @@ class McpAccess:
                 "The MCP provider does not support resource templates",
             )
 
+    def live_provider(self):
+        name = self.host.graph.providers.get("mcp")
+        runtime = self.host.runtimes.get(name)
+        if (
+            runtime
+            and runtime.health.get("mcp_list_changed") is True
+            and self.host.healthy_runtime(name)
+        ):
+            return runtime
+        return None
+
+    async def announce(self):
+        """Signal admission without waiting for any HTTP client or business call."""
+        runtime = self.live_provider()
+        if not runtime or not runtime.epoch or runtime.epoch != self.host.epoch:
+            return
+        try:
+            await runtime.worker.request(
+                "provider.published", {"epoch": runtime.epoch}, timeout=1
+            )
+        except Exception:  # noqa: BLE001 - delivery hints cannot roll back admission
+            self.host.log.warning("MCP catalog notification signal was unavailable")
+
     def check_epoch(self, runtime, epoch):
         if (
             not epoch
@@ -224,7 +247,8 @@ class McpAccess:
         visible = [
             key
             for key in self.published
-            if graph.mcp_available(key, self.host.healthy_runtime)
+            if key in graph.mcp_scopes
+            and graph.mcp_available(key, self.host.healthy_runtime)
             and actor.allows(graph.mcp_scopes[key], catalog)
         ]
         policy = self.host.composition.mcp_access
@@ -238,7 +262,7 @@ class McpAccess:
         epoch, key = params.get("epoch"), params.get("key")
         self.check_epoch(runtime, epoch)
         owned = self.published.get(key)
-        if not owned:
+        if not owned or key not in self.host.graph.mcp_scopes:
             raise PluginError("resource_unavailable", "MCP resource is unavailable")
         graph, resource = self.host.graph, owned.resource
         data = resource.data
