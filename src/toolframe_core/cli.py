@@ -40,8 +40,21 @@ def _add_expected_revision(command):
     command.add_argument("--expected-revision")
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse normally repeats unknown options and their values.
+        from .redaction import redact
+
+        if "--key" in message or "--token" in message:
+            super().error(
+                "Credential arguments are not supported. Set TOOLFRAME_MCP_KEY for MCP."
+            )
+        key = os.environ.get("TOOLFRAME_MCP_KEY")
+        super().error(redact(message, {key} if key else set()))
+
+
 def parser():
-    result = argparse.ArgumentParser(
+    result = _Parser(
         prog="toolframe",
         epilog=(
             "Built launcher options: --offline (cached assets only), "
@@ -93,6 +106,29 @@ def parser():
         "--host",
         type=bind_host,
         help="Override the listen address for this run, e.g. 0.0.0.0 for LAN access",
+    )
+
+    mcp = commands.add_parser(
+        "mcp", help="Query the running application's MCP endpoint"
+    )
+    mcp_commands = mcp.add_subparsers(dest="action", required=True)
+    for command in (
+        mcp,
+        *(mcp_commands.add_parser(name) for name in ("list", "describe", "call")),
+    ):
+        _add_json_option(command)
+        command.add_argument("--home", type=Path, default=argparse.SUPPRESS)
+        command.add_argument(
+            "--timeout",
+            type=float,
+            default=30 if command is mcp else argparse.SUPPRESS,
+            help="Request deadline in seconds",
+        )
+    mcp_commands.choices["describe"].add_argument("name", metavar="NAME")
+    call = mcp_commands.choices["call"]
+    call.add_argument("name", metavar="NAME")
+    call.add_argument(
+        "--stdin", action="store_true", required=True, help="Read one JSON object"
     )
 
     context = commands.add_parser(
@@ -673,6 +709,11 @@ def run(arguments):
         _emit_json(state_run(arguments))
         return 0
     config = ConfigFile(arguments.home)
+    if arguments.command == "mcp":
+        from . import mcp_cli
+
+        _emit_json(mcp_cli.run(config.home, arguments, sys.stdin))
+        return 0
     if arguments.command == "template":
         from .authoring import listing, select
 
@@ -946,6 +987,9 @@ def main(argv=None):
         return run(arguments)
     except (PluginError, httpx.HTTPError, OSError, ValueError) as error:
         value = _failure_payload(error)
+        if arguments.command == "mcp" and getattr(arguments, "json", False):
+            _emit_json({"error": value})
+            return _exit_code(_error_code(error))
         explain(value, arguments.home)
         print(json.dumps({"error": value}, ensure_ascii=False), file=sys.stderr)
         return _exit_code(_error_code(error))

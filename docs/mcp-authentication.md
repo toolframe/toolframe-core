@@ -39,6 +39,41 @@ then revoking the old key. Expired/revoked keys cannot be restored. There is no
 refresh token or user-supplied key. Existing keys do not automatically acquire
 new business scopes.
 
+## Inspect and call tools from the CLI
+
+The native launcher selects a separate client environment on the first
+`mcp` command. For a direct wheel installation, install the matching
+`toolframe-core[mcp]` extra and use `toolframe-core` in place of `toolframe`.
+The base Core environment does not need a client or a server provider.
+Keep the selected application running on loopback or a wildcard address.
+
+```sh
+toolframe --home ./my-app mcp list --json
+toolframe --home ./my-app mcp describe entry-register__list_entries --json
+printf '%s\n' '{"limit":5}' | toolframe --home ./my-app mcp call entry-register__list_entries --stdin --json
+```
+
+Each invocation reads the running endpoint and opens a fresh Streamable HTTP
+connection to `/mcp`. Run `list` again after a reload. Discovery follows
+pagination. Describe and call require an exact name visible to this identity.
+Inspect the input schema first. A call may write data.
+
+Leave `TOOLFRAME_MCP_KEY` unset for public access. For protected access, inject
+an existing key from your secret manager into this variable for the CLI process
+only. Keep it out of command arguments and shell history. The CLI neither
+issues keys nor uses the management token. A management context report cannot
+predict a key's tool list.
+
+With `--json`, read one JSON object from stdout even on request failure.
+`list` returns `tools`, `describe` returns a descriptor, and successful calls
+preserve `content` and any `structuredContent`. Component metadata is omitted.
+An `error.code` of `invalid_input` exits with 2. Connection failures
+(`connection_error`), rejected credentials (`mcp_authentication`), hidden or
+unknown tools (`mcp_tool_unavailable`) and tool failures (`mcp_tool_failed`)
+exit with 4. Use `--timeout SECONDS` to change the 30-second deadline.
+The CLI sends a tool call at most once. If `error.details.outcome_unknown` is
+true, inspect the application's data or receipts before initiating another call.
+
 ## Administration and storage
 
 Local Control and the management token retain their management authority.

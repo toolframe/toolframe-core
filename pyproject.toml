@@ -28,6 +28,7 @@ Documentation = "https://github.com/toolframe/toolframe-core#readme"
 Issues = "https://github.com/toolframe/toolframe-core/issues"
 
 [project.optional-dependencies]
+mcp = ["mcp>=2.2,<3", "httpx2>=2.5,<3"]
 postgres = ["psycopg[binary]>=3.3,<4"]
 tracing = ["toolframe-sdk[tracing]>=0.4.3,<0.5"]
 
