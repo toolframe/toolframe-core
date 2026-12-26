@@ -199,13 +199,17 @@ def diagnostic(operation, phase, error):
     if code in {"configuration_invalid", "config_invalid", "invalid_config"}:
         location["file"] = "toolframe.toml"
     message = error.get("message", "")
+    if code == "failed_recovered":
+        # Recovery wraps the original activation error. Extract only the same
+        # bounded Python location that we expose for validation failures.
+        message = error.get("details", {}).get("error", "")
     if phase in {"capture_validate", "build", "web_prepare"}:
         location["file"] = (
             "web-assets.toml" if phase == "web_prepare" else "pyproject.toml"
         )
         if match := re.search(r"\(at line (\d{1,8}), column (\d{1,8})\)", message):
             location.update(line=int(match[1]), column=int(match[2]))
-    elif phase == "validate" and (
+    elif (phase == "validate" or code == "failed_recovered") and (
         match := re.search(r"\(([\w.-]{1,128}\.py), line (\d{1,8})\)$", message)
     ):
         location.update(file=match[1], line=int(match[2]))

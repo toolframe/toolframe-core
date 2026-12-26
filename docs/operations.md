@@ -227,7 +227,9 @@ change, review `toolframe --home ./my-app migrate plan notes --json`. Watch
 leaves the migration for an explicit operator decision. A failed activation can
 restart the previous candidate with a new generation. If the new factory
 fails to load, Core still checks that its worker and descendants have exited
-before releasing ownership. See [recovery rules](architecture.md#workers-reload-and-recovery).
+before releasing ownership. For Python syntax errors, the report includes
+the filename and line when the worker supplies them, even after recovery.
+See [recovery rules](architecture.md#workers-reload-and-recovery).
 
 To follow rebuilds from a script, supply a separate event file. Run the second
 command in another terminal.

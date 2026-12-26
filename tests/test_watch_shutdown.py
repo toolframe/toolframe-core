@@ -80,6 +80,11 @@ async def test_factory_import_failure_reaps_worker_before_recovery(tmp_path):
         await until(lambda: events(path, "result"), timeout=30)
         (failure,) = events(path, "result")
         assert failure["status"] == "failed_recovered"
+        assert failure["diagnostic"]["location"] == {
+            "plugin_id": "alpha",
+            "file": "invalid.py",
+            "line": 1,
+        }
         recovered = host.runtimes["alpha"]
         assert recovered.admitted and recovered.generation != previous.generation
         assert failure["active_candidate"] == previous.candidate["id"]
