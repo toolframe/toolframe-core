@@ -221,8 +221,9 @@ If preparation or validation fails, fix the reported input and save again.
 The previous healthy generation keeps serving. If existing data needs a schema
 change, review `toolframe --home ./my-app migrate plan notes --json`. Watch
 leaves the migration for an explicit operator decision. A failed activation can
-restart the previous candidate with a new generation. See
-[recovery rules](architecture.md#workers-reload-and-recovery).
+restart the previous candidate with a new generation. If the new factory
+fails to load, Core still checks that its worker and descendants have exited
+before releasing ownership. See [recovery rules](architecture.md#workers-reload-and-recovery).
 
 To follow rebuilds from a script, supply a separate event file. Run the second
 command in another terminal.

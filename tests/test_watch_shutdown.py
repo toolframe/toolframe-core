@@ -4,8 +4,9 @@ import asyncio
 import sys
 
 from test_acceptance import until
-from test_host import fixture_source
+from test_host import fixture_source, operate
 from test_watch_events import events, watching
+from toolframe_sdk import PluginError
 
 from toolframe_core.packages import command
 from toolframe_core.process import group_exists, stop_group
@@ -60,3 +61,56 @@ async def test_close_cancels_an_isolated_build_and_reaps_its_process_group(
             assert operation["status"] == "cancelled"
         finally:
             await state.close()
+
+
+async def test_factory_import_failure_reaps_worker_before_recovery(tmp_path):
+    async with watching(tmp_path) as (host, source, path):
+        previous = host.runtimes["alpha"]
+        module = source / "fixture/__init__.py"
+        pid_file = tmp_path / "factory.pid"
+        (source / "fixture/service.py").write_text(
+            "import os, pathlib\n"
+            f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+            "from .invalid import Example\n"
+        )
+        (source / "fixture/invalid.py").write_text("def invalid(:\n    pass\n")
+        module.write_text(
+            module.read_text().replace("fixture:Example", "fixture.service:Example")
+        )
+        await until(lambda: events(path, "result"), timeout=30)
+        (failure,) = events(path, "result")
+        assert failure["status"] == "failed_recovered"
+        recovered = host.runtimes["alpha"]
+        assert recovered.admitted and recovered.generation != previous.generation
+        assert failure["active_candidate"] == previous.candidate["id"]
+        try:
+            assert not group_exists(int(pid_file.read_text()))
+            assert set(host.worker_owners) == {str(recovered.worker.pid)}
+            assert await host.state.meta("worker_owners") == host.worker_owners
+        finally:
+            for pid in host.worker_owners.keys() - {str(recovered.worker.pid)}:
+                await stop_group(int(pid))
+    assert host.clean_shutdown and not host.worker_owners
+
+
+async def test_dispose_error_after_activation_still_blocks_replacement(
+    tmp_path, monkeypatch
+):
+    async with watching(tmp_path) as (host, _source, _path):
+        worker = host.runtimes["alpha"].worker
+        request = worker.request
+
+        async def refuse_disposal(method, *args, **kwargs):
+            if method == "runtime.dispose":
+                raise PluginError("not_active", "Worker is not active")
+            return await request(method, *args, **kwargs)
+
+        monkeypatch.setattr(worker, "request", refuse_disposal)
+        try:
+            result = await operate(host, "reload", id="alpha")
+            assert result["error"]["code"] == "cleanup_failed"
+            assert str(worker.pid) in host.worker_owners
+            assert group_exists(worker.pid)
+        finally:
+            await operate(host, "stop", id="alpha", force=True)
+    assert host.clean_shutdown
