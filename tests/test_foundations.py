@@ -116,9 +116,9 @@ def test_operation_journal_recovers_interruption_and_idempotency(tmp_path):
 
 @pytest.mark.asyncio
 async def test_build_and_validate_immutable_local_plugin(tmp_path):
-    Path(__file__).resolve().parents[2]
-    package = Packages(tmp_path, PackageSettings(find_links=[str(wheelhouse())]))
-    source = tmp_path / "sample"
+    home = tmp_path / "sample app"
+    package = Packages(home, PackageSettings(find_links=[str(wheelhouse())]))
+    source = home / "sample"
     source.mkdir()
     (source / "pyproject.toml").write_text("""[build-system]
 requires = ["hatchling>=1.27,<2"]
@@ -143,7 +143,7 @@ packages = ["fixture"]
     first = await package.prepare("fixture", str(source), {})
     assert first["validation"]["preflight"] == "passed"
     assert first["definition"]["id"] == "fixture"
-    assert (tmp_path / first["environment"]["python"]).is_file()
+    assert (home / first["environment"]["python"]).is_file()
     implementation.write_text(
         implementation.read_text() + '\nMESSAGE = "new same-version code"\n'
     )
@@ -154,7 +154,7 @@ packages = ["fixture"]
     implementation.write_text("raise RuntimeError('broken candidate')")
     with pytest.raises(PluginError, match="broken candidate"):
         await package.prepare("fixture", str(source), {})
-    assert (tmp_path / first["artifact"]).is_file()
+    assert (home / first["artifact"]).is_file()
 
 
 async def test_git_branch_wheel_index_and_offline_cached_resolution(tmp_path):

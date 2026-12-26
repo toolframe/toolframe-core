@@ -1376,6 +1376,10 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+mcp = [
+    { name = "httpx2" },
+    { name = "mcp" },
+]
 postgres = [
     { name = "psycopg", extra = ["binary"] },
 ]
@@ -1399,6 +1403,8 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.135.2" },
     { name = "fastapi-cordis", editable = "../fastapi-cordis" },
     { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "httpx2", marker = "extra == 'mcp'", specifier = ">=2.5,<3" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.2,<3" },
     { name = "packaging", specifier = ">=25" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = ">=3.3,<4" },
     { name = "pyyaml", specifier = ">=6,<7" },
@@ -1409,7 +1415,7 @@ requires-dist = [
     { name = "watchfiles", specifier = ">=1,<2" },
     { name = "websockets", specifier = ">=15,<17" },
 ]
-provides-extras = ["postgres", "tracing"]
+provides-extras = ["mcp", "postgres", "tracing"]
 
 [package.metadata.requires-dev]
 dev = [

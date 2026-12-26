@@ -430,7 +430,8 @@ class Packages:
                     sys.executable,
                     "--output-file",
                     lockfile,
-                    *(["--constraints", constraints] if runtime else []),
+                    # uv splits this option on spaces even within a single argv item.
+                    *(["--constraints", constraints.as_uri()] if runtime else []),
                     *(["--no-deps"] if no_deps else []),
                     *(["--no-build"] if no_build else []),
                     *(["--resolution", "highest"] if stable else []),

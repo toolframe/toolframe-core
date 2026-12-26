@@ -17,6 +17,7 @@ from toolframe_sdk import PluginError
 
 from . import __version__
 from .config import Application, ConfigFile, management_token
+from .diagnostic_actions import annotate_operation, annotate_status, explain, hints
 from .network import bind_host, client_host, http_url
 
 _SOURCE_PREFIXES = ("git+", "pypi:", "https://", "path:", "wheel:")
@@ -39,8 +40,68 @@ def _add_expected_revision(command):
     command.add_argument("--expected-revision")
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse normally repeats unknown options and their values.
+        from .redaction import redact
+
+        if "--key" in message or "--token" in message:
+            super().error(
+                "Credential arguments are not supported. Set TOOLFRAME_MCP_KEY for MCP."
+            )
+        key = os.environ.get("TOOLFRAME_MCP_KEY")
+        super().error(redact(message, {key} if key else set()))
+
+
+def _add_mcp_commands(commands):
+    def add(parent, name, action=None, **kwargs):
+        command = parent.add_parser(name, **kwargs)
+        _add_json_option(command)
+        command.add_argument("--home", type=Path, default=argparse.SUPPRESS)
+        command.add_argument(
+            "--timeout",
+            type=float,
+            default=argparse.SUPPRESS,
+            help="Request deadline in seconds",
+        )
+        if action:
+            command.set_defaults(action=action)
+        return command
+
+    mcp = add(commands, "mcp", help="Query the running application's MCP endpoint")
+    mcp.set_defaults(timeout=30)
+    actions = mcp.add_subparsers(required=True)
+    add(actions, "list", "list", help="List visible tools")
+    add(actions, "describe", "describe").add_argument("name", metavar="NAME")
+    call = add(actions, "call", "call")
+    call.add_argument("name", metavar="NAME")
+    call.add_argument(
+        "--stdin", action="store_true", required=True, help="Read one JSON object"
+    )
+
+    resources = add(actions, "resource", help="List or read resources").add_subparsers(
+        required=True
+    )
+    add(resources, "list", "resources/list")
+    add(resources, "templates", "resources/templates/list")
+    add(resources, "read", "resources/read").add_argument("name", metavar="URI")
+
+    prompts = add(actions, "prompt", help="List or render prompts").add_subparsers(
+        required=True
+    )
+    add(prompts, "list", "prompts/list")
+    get = add(prompts, "get", "prompts/get")
+    get.add_argument("name", metavar="NAME")
+    get.add_argument(
+        "--stdin",
+        action="store_true",
+        required=True,
+        help="Read one JSON object with string values",
+    )
+
+
 def parser():
-    result = argparse.ArgumentParser(
+    result = _Parser(
         prog="toolframe",
         epilog=(
             "Built launcher options: --offline (cached assets only), "
@@ -92,6 +153,18 @@ def parser():
         "--host",
         type=bind_host,
         help="Override the listen address for this run, e.g. 0.0.0.0 for LAN access",
+    )
+
+    _add_mcp_commands(commands)
+
+    context = commands.add_parser(
+        "context", help="Inspect selected service and tool contracts"
+    )
+    _add_json_option(context)
+    context.add_argument("--plugin", help="Only this plugin and its tool targets")
+    context.add_argument("--tool", help="Only this exact MCP tool name")
+    context.add_argument(
+        "--schema", action="store_true", help="Print the JSON Schema offline"
     )
 
     status = commands.add_parser("status")
@@ -483,6 +556,10 @@ def _operation_exit_code(result, *, no_wait=False):
 
 def _explain_status(report):
     print("Application:", report.get("application", "unknown"))
+    if error := report.get("configuration_error"):
+        print(f"Configuration [{error['code']}]: {error['message']}")
+        for line in hints(error):
+            print(f"  {line}")
     diagnoses = report.get("diagnoses")
     if diagnoses is None:
         print("Plugin diagnoses are unavailable from this Core.")
@@ -491,9 +568,11 @@ def _explain_status(report):
     else:
         for diagnosis in diagnoses:
             print(
-                f"{diagnosis['plugin_id']} [{diagnosis['code']}]: {diagnosis['summary']}"
+                f"{diagnosis['plugin_id'] or 'Application'} [{diagnosis['code']}]: {diagnosis['summary']}"
             )
             print(f"  {diagnosis['next_step']}")
+            for line in hints(diagnosis):
+                print(f"  {line}")
 
 
 def _status_check(result, *, plugin=False):
@@ -656,6 +735,11 @@ def run(arguments):
         _emit_json(state_run(arguments))
         return 0
     config = ConfigFile(arguments.home)
+    if arguments.command == "mcp":
+        from . import mcp_cli
+
+        _emit_json(mcp_cli.run(config.home, arguments, sys.stdin))
+        return 0
     if arguments.command == "template":
         from .authoring import listing, select
 
@@ -777,18 +861,46 @@ def run(arguments):
             )
         return _serve(config, listen_host=arguments.host)
 
+    if arguments.command == "context" and arguments.schema:
+        from .context import Context
+
+        _emit_json(Context.model_json_schema())
+        return 0
+
     base = _base_url(config)
-    token = management_token(config.home)
+    if (
+        arguments.command in {"context", "status"}
+        or getattr(arguments, "action", None) == "status"
+    ):
+        path = config.home / ".toolframe/management.token"
+        token = path.read_text().strip() if path.is_file() else None
+        if arguments.command == "context" and not token:
+            raise PluginError(
+                "authentication_required", "An existing management token is required"
+            )
+    else:
+        token = management_token(config.home)
     if arguments.command == "open":
         print(f"{base}/_toolframe/session?token={urllib.parse.quote(token)}")
         return 0
 
     with httpx.Client(
         base_url=base,
-        headers={"Authorization": f"Bearer {token}"},
+        headers={"Authorization": f"Bearer {token}"} if token else {},
         timeout=30,
         trust_env=False,
     ) as client:
+        if arguments.command == "context":
+            params = {
+                key: value
+                for key in ("plugin", "tool")
+                if (value := getattr(arguments, key)) is not None
+            }
+            _emit_json(
+                _response_json(client.get("/_toolframe/v1/context", params=params))
+            )
+            return 0
+
         if arguments.command == "export":
             payload = _response_json(client.get("/_toolframe/v1/composition"))
             if not isinstance(payload, dict) or not isinstance(
@@ -812,6 +924,7 @@ def run(arguments):
             arguments.command == "plugin" and arguments.action == "status"
         ):
             result = _response_json(client.get("/_toolframe/v1/status"))
+            annotate_status(result, arguments.home)
             plugin_status = arguments.command == "plugin"
             if plugin_status and getattr(arguments, "id", None):
                 result = next(
@@ -848,7 +961,7 @@ def run(arguments):
                 _emit_json(result)
                 return 0
             result = _response_json(client.get(path))
-            _emit_json(result)
+            _emit_operation(result, arguments)
             if (
                 isinstance(result, dict)
                 and result.get("status") in _PENDING_OPERATION_STATES
@@ -881,8 +994,16 @@ def run(arguments):
         no_wait = getattr(arguments, "no_wait", False)
         if not no_wait:
             result = _wait_for_operation(client, result)
-        _emit_json(result)
+        _emit_operation(result, arguments)
         return _operation_exit_code(result, no_wait=no_wait)
+
+
+def _emit_operation(result, arguments):
+    annotate_operation(result, arguments.home)
+    _emit_json(result)
+    if not getattr(arguments, "json", False) and isinstance(result, dict):
+        for line in hints(result.get("error") or {}):
+            print(line, file=sys.stderr)
 
 
 def main(argv=None):
@@ -892,6 +1013,10 @@ def main(argv=None):
         return run(arguments)
     except (PluginError, httpx.HTTPError, OSError, ValueError) as error:
         value = _failure_payload(error)
+        if arguments.command == "mcp" and getattr(arguments, "json", False):
+            _emit_json({"error": value})
+            return _exit_code(_error_code(error))
+        explain(value, arguments.home)
         print(json.dumps({"error": value}, ensure_ascii=False), file=sys.stderr)
         return _exit_code(_error_code(error))
 

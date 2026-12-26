@@ -30,6 +30,21 @@ fn core_requirement(postgres: bool, tracing: bool) -> &'static str {
     }
 }
 
+fn mcp_requested(arguments: &[std::ffi::OsString]) -> bool {
+    let mut args = arguments.iter();
+    while let Some(argument) = args.next() {
+        match argument.to_str() {
+            Some("--home") => {
+                args.next();
+            }
+            Some("--json") => {}
+            Some(value) if value.starts_with("--home=") => {}
+            _ => return argument == "mcp",
+        }
+    }
+    false
+}
+
 fn python_request(os: &str, architecture: &str) -> Result<String> {
     let libc = match os {
         "linux" => "gnu",
@@ -44,6 +59,7 @@ fn python_request(os: &str, architecture: &str) -> Result<String> {
 
 fn without_plugin_settings(path: &std::path::Path) -> Command {
     let mut command = Command::new(path);
+    command.env_remove("TOOLFRAME_MCP_KEY");
     for (key, _) in env::vars_os() {
         if key.to_string_lossy().starts_with("TOOLFRAME_PLUGIN__") {
             command.env_remove(key);
@@ -113,7 +129,12 @@ async fn main() -> Result<()> {
     let postgres = env::var("TOOLFRAME_CORE_STATE_BACKEND").as_deref() == Ok("postgresql")
         || forwarded.iter().any(|argument| argument == "state");
     let tracing = tracing_requested(env::var("TOOLFRAME_TRACING_ENABLED").ok().as_deref())?;
-    let core_requirement = core_requirement(postgres, tracing);
+    let mcp = mcp_requested(&forwarded);
+    let core_requirement = if mcp {
+        concat!("toolframe-core[mcp]==", env!("CARGO_PKG_VERSION"))
+    } else {
+        core_requirement(postgres, tracing)
+    };
     fingerprint.update(core_requirement.as_bytes());
     fingerprint.update(b"bootstrap6-pypi");
     fingerprint.update(include_bytes!("../companion-wheels.txt"));
@@ -214,6 +235,9 @@ async fn main() -> Result<()> {
     }
     drop(lock);
     let mut command = Command::new(&python);
+    if !mcp {
+        command.env_remove("TOOLFRAME_MCP_KEY");
+    }
     command
         .args(["-I", "-m", "toolframe_core.cli"])
         .args(forwarded)
@@ -256,7 +280,17 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{core_requirement, python_request, tracing_requested};
+    use super::{core_requirement, mcp_requested, python_request, tracing_requested};
+
+    #[test]
+    fn only_the_mcp_subcommand_selects_the_client() {
+        let selected =
+            |values: &[&str]| mcp_requested(&values.iter().map(Into::into).collect::<Vec<_>>());
+        assert!(selected(&["--json", "--home", "my app", "mcp", "list"]));
+        assert!(selected(&["--home=here", "mcp", "describe", "tool"]));
+        assert!(!selected(&["--home", "mcp", "serve"]));
+        assert!(!selected(&["plugin", "reload", "mcp"]));
+    }
 
     #[test]
     fn managed_python_requests_match_supported_platforms() {

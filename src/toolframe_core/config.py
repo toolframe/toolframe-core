@@ -295,8 +295,32 @@ class ConfigFile:
             return Composition.model_validate(document.unwrap()), hashlib.sha256(
                 text.encode()
             ).hexdigest()
+        except ValidationError as error:
+            # ValidationError.__str__ can include the entire private TOML input.
+            issue = error.errors(
+                include_input=False, include_context=False, include_url=False
+            )[0]
+            path = list(issue["loc"])
+            details = {"file": "toolframe.toml"}
+            if path and all(
+                re.fullmatch(r"[a-zA-Z0-9_-]+", str(part)) for part in path
+            ):
+                details["path"] = path
+            reason = (
+                issue["msg"]
+                if issue["type"] != "value_error"
+                else "Invalid configuration value"
+            )
+            raise PluginError("configuration_invalid", reason, details) from None
         except (OSError, ValueError) as error:
-            raise PluginError("configuration_invalid", str(error)) from error
+            reason = (
+                "Cannot read toolframe.toml"
+                if isinstance(error, OSError)
+                else "Invalid TOML syntax"
+            )
+            raise PluginError(
+                "configuration_invalid", reason, {"file": "toolframe.toml"}
+            ) from None
 
     def initialize(self, *, name="Toolframe", host="127.0.0.1", port=9876):
         if self.path.exists():
