@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import os
 import secrets
 import time
 from collections import OrderedDict
@@ -57,6 +58,13 @@ def operation_scopes(action, params=None):
 class Access:
     def __init__(self, host):
         self.host = host
+        # Snapshot the override once, independently of reloads and saved policy edits.
+        self.environment_mode = os.environ.get("TOOLFRAME_ACCESS_MODE")
+        if self.environment_mode not in (None, "public", "protected"):
+            raise PluginError(
+                "configuration_invalid",
+                "TOOLFRAME_ACCESS_MODE must be public or protected",
+            )
         self.contexts: dict[str, Identity] = {}
         self.failures = {}
         self.login_attempts = OrderedDict()
@@ -137,12 +145,19 @@ class Access:
 
     async def mode(self):
         host, policy = self.host, self.host.composition.access
-        if policy.mode == "public":
-            return {
-                "mode": "public",
-                "reason": "configured_public",
-                "configured": "public",
-            }
+        result = {
+            "configured": policy.mode,
+            "mode": policy.mode,
+            "reason": f"configured_{policy.mode}",
+        }
+        if self.environment_mode is not None:
+            result.update(
+                environment_mode=self.environment_mode,
+                mode=self.environment_mode,
+                reason="environment_override",
+            )
+        if result["mode"] == "public":
+            return result
         problems, transitioning = [], False
         for name, kind in self.chain():
             desired = host.composition.plugins.get(name)
@@ -167,17 +182,14 @@ class Access:
             else:
                 problems.append(f"{name}: unavailable")
         if problems:
-            return {
-                "mode": "waiting" if policy.failure_mode == "closed" else "public",
-                "reason": "auth_unavailable",
-                "configured": "protected",
-                "detail": "; ".join(problems),
-            }
-        return {
-            "mode": "waiting" if transitioning else "protected",
-            "reason": "auth_transition" if transitioning else "configured_protected",
-            "configured": "protected",
-        }
+            result.update(
+                mode="waiting" if policy.failure_mode == "closed" else "public",
+                reason="auth_unavailable",
+                detail="; ".join(problems),
+            )
+        elif transitioning:
+            result.update(mode="waiting", reason="auth_transition")
+        return result
 
     async def mark_failed(self, name):
         runtime = self.host.runtimes.get(name)

@@ -29,7 +29,9 @@ async def operate(host, action, **params):
 
 
 @pytest.fixture
-async def app_host(tmp_path):
+async def app_host(tmp_path, monkeypatch, request):
+    if hasattr(request, "param"):
+        monkeypatch.setenv("TOOLFRAME_ACCESS_MODE", request.param)
     config = ConfigFile(tmp_path)
     composition = config.initialize(host="0.0.0.0")
     composition.packages.find_links = [str(wheelhouse())]
@@ -71,6 +73,29 @@ async def credential(host, **fields):
             **fields,
         },
     )
+
+
+@pytest.mark.parametrize(
+    "app_host,expected", [("public", 200), ("protected", 401)], indirect=["app_host"]
+)
+async def test_environment_mode_governs_business_access_after_first_password(
+    app_host, expected
+):
+    host = app_host
+    service = (
+        "/_toolframe/v1/services/entry-register/entry-register.entries/list_entries"
+    )
+    async with client(host) as remote:
+        context = (await remote.get("/_toolframe/auth/context")).json()
+        mode = context["environment_mode"]
+        assert context["configured"] == "public" and context["mode"] == mode
+        assert (await remote.post(service, json={})).status_code == expected
+        created = await credential(host)
+        assert created["access"]["configured"] == "protected"
+        assert host.config.read()[0].access.mode == "protected"
+        assert created["access"]["mode"] == mode
+        assert (await remote.post(service, json={})).status_code == expected
+        assert (await remote.get("/_toolframe/v1/status")).status_code == 401
 
 
 async def test_public_default_protected_scopes_public_api_and_recovery(app_host):
