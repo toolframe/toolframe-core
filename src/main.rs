@@ -231,6 +231,11 @@ async fn main() -> Result<()> {
         if let Some(path) = &wheelhouse {
             compile.arg("--find-links").arg(path);
         }
+        if mcp && let Some(companions) = &companion_wheelhouse {
+            // A newer PyPI sdist can outrank a compatible wheel from --find-links.
+            let constraints = companions.write_constraints(&environment)?;
+            compile.arg("--constraint").arg(constraints.as_str());
+        }
         if offline {
             compile.arg("--offline");
         }
@@ -277,8 +282,8 @@ async fn main() -> Result<()> {
     command.env_remove("TOOLFRAME_BUNDLED_WHEELHOUSE");
     command.env_remove("TOOLFRAME_SDK_WHEEL");
     command.env_remove("TOOLFRAME_COMPANION_WHEELHOUSE");
-    if let Some(path) = companion_wheelhouse {
-        command.env("TOOLFRAME_COMPANION_WHEELHOUSE", path);
+    if let Some(companions) = companion_wheelhouse {
+        command.env("TOOLFRAME_COMPANION_WHEELHOUSE", companions.directory);
     }
     if offline {
         command.env("TOOLFRAME_OFFLINE", "1");

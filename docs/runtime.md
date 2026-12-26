@@ -99,6 +99,10 @@ online, verifies its hash and atomically stores it under
 the same verified artifact before publication or for offline setup. A mismatched
 local wheel is rejected. `--offline` never downloads the companion.
 
+For the Intel macOS MCP client, the launcher constrains cryptography to the
+verified companion so that uv can install it without building from source.
+This constraint applies only to the client's private environment.
+
 The internal `TOOLFRAME_COMPANION_WHEELHOUSE` handoff makes this dependency
 available to plugin resolution without recording cache paths in application
 configuration. Old launchers' bundled-wheel handoff remains readable for
