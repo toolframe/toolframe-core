@@ -103,6 +103,10 @@ For the Intel macOS MCP client, the launcher constrains cryptography to the
 verified companion so that uv can install it without building from source.
 This constraint applies only to the client's private environment.
 
+On Intel macOS, new `toolframe-fastmcp` 0.3.2 worker environments require a
+wheel for `caio`. This lets uv select a compatible `aiofile` release without
+building `caio` with Rust. Existing worker locks keep their selected versions.
+
 The internal `TOOLFRAME_COMPANION_WHEELHOUSE` handoff makes this dependency
 available to plugin resolution without recording cache paths in application
 configuration. Old launchers' bundled-wheel handoff remains readable for

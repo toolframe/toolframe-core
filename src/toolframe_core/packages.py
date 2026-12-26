@@ -391,6 +391,7 @@ class Packages:
         runtime_profile=None,
         no_deps=False,
         no_build=False,
+        only_binary=None,
         stable=(),
         find_links=(),
     ):
@@ -431,6 +432,7 @@ class Packages:
                     *(["--constraints", constraints.as_uri()] if runtime else []),
                     *(["--no-deps"] if no_deps else []),
                     *(["--no-build"] if no_build else []),
+                    *(["--only-binary", only_binary] if only_binary else []),
                     *(["--resolution", "highest"] if stable else []),
                     *[
                         arg
@@ -857,10 +859,24 @@ class Packages:
             if authoring
             else runtime_profile or self.runtime_profile()
         )
+        # caio 1.0.0 has no Intel macOS wheel. Let uv backtrack through
+        # aiofile instead of requiring Rust to install this FastMCP worker.
+        only_binary = None
+        if (
+            not authoring
+            and extra == "backend"
+            and len(artifacts) == 1
+            and artifacts[0]["distribution"] == "toolframe-fastmcp"
+            and artifacts[0]["version"] == "0.3.2"
+            and platform.system() == "Darwin"
+            and platform.machine() == "x86_64"
+        ):
+            only_binary = "caio"
         document = await self.resolve(
             requirements,
             runtime=not authoring,
             runtime_profile=None if authoring else profile,
+            only_binary=only_binary,
         )
         for package in document.get("packages", []):
             for wheel in package.get("wheels", []):

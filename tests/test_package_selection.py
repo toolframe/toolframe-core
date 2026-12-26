@@ -3,11 +3,14 @@
 import base64
 import hashlib
 import html
+import io
+import tarfile
 import threading
 import tomllib
 import zipfile
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import AsyncMock
 
 import pytest
 from dependencies import wheelhouse
@@ -214,6 +217,54 @@ async def test_backend_and_requested_extras_participate_in_backtracking(index):
         "version"
     ] == "1.0"
     assert (await packages.capture("pypi:fixture-choice>=1,<2"))["version"] == "1.2"
+
+
+@pytest.mark.parametrize(
+    "system,machine,distribution,version,extra,wheel_only",
+    [
+        ("Darwin", "x86_64", "toolframe-fastmcp", "0.3.2", "backend", True),
+        ("Darwin", "arm64", "toolframe-fastmcp", "0.3.2", "backend", False),
+        ("Linux", "x86_64", "toolframe-fastmcp", "0.3.2", "backend", False),
+        ("Darwin", "x86_64", "toolframe-fastmcp", "0.3.3", "backend", False),
+        ("Darwin", "x86_64", "another-plugin", "0.3.2", "backend", False),
+        ("Darwin", "x86_64", "toolframe-fastmcp", "0.3.2", "ui", False),
+    ],
+)
+async def test_only_intel_fastmcp_worker_needs_a_caio_wheel(
+    index,
+    tmp_path,
+    monkeypatch,
+    system,
+    machine,
+    distribution,
+    version,
+    extra,
+    wheel_only,
+):
+    packages, publish, _ = index
+    monkeypatch.setattr("platform.system", lambda: system)
+    monkeypatch.setattr("platform.machine", lambda: machine)
+    # Exercise uv resolution without building the metadata-only source archives.
+    monkeypatch.setattr(packages, "restore_environment", AsyncMock())
+    packages.settings.find_links.append(str(tmp_path))
+    for name in ("caio", "source_only"):
+        metadata = f"Metadata-Version: 2.3\nName: {name}\nVersion: 1.0.0\n\n".encode()
+        member = tarfile.TarInfo(f"{name}-1.0.0/PKG-INFO")
+        member.size = len(metadata)
+        with tarfile.open(tmp_path / f"{name}-1.0.0.tar.gz", "w:gz") as archive:
+            archive.addfile(member, io.BytesIO(metadata))
+    publish("caio", "0.13.0")
+    publish("aiofile", "3.13.0", requires=["caio~=0.13.0"])
+    publish("aiofile", "3.14.0", requires=["caio~=1.0.0"])
+    publish(
+        distribution, version, plugin="fixture", requires=["aiofile", "source-only"]
+    )
+    artifact = await packages.capture(f"pypi:{distribution}=={version}")
+    environment = await packages.environment([artifact], extra=extra)
+    locked = {p["name"]: p for p in tomllib.loads(environment["lock"])["packages"]}
+    assert locked["source-only"]["sdist"]
+    assert locked["aiofile"]["version"] == ("3.13.0" if wheel_only else "3.14.0")
+    assert locked["caio"]["version"] == ("0.13.0" if wheel_only else "1.0.0")
 
 
 @pytest.mark.parametrize(
