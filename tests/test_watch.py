@@ -112,3 +112,49 @@ async def test_watched_manual_stop_survives_serve_startup(tmp_path):
         assert host.healthy_runtime("alpha")
     finally:
         await host.close()
+
+
+async def test_switching_watch_targets_does_not_resume_another_plugin(tmp_path):
+    for name in ("alpha", "beta"):
+        fixture_source(tmp_path, name)
+    config = configure(
+        tmp_path,
+        alpha=PluginRequest(source="alpha", enabled=True, watch=True),
+        beta=PluginRequest(source="beta"),
+    )
+    before = config.path.read_bytes()
+    for plugin_id, all_plugins in [(None, True), (None, False), ("beta", False)]:
+        host = await Host.create(tmp_path)
+        try:
+            host.watch.configure(plugin_id, all_plugins)
+            await host.start()
+            if all_plugins:
+                assert host.healthy_runtime("alpha")
+                assert (await operate(host, "stop", id="alpha"))[
+                    "status"
+                ] == "succeeded"
+                fixture_source(tmp_path, "alpha", version="changed")
+                assert (await operate(host, "validate", id="alpha"))[
+                    "status"
+                ] == "succeeded"
+            assert (await host.state.plugin("alpha"))["stopped"]
+            assert "alpha" not in host.runtimes
+        finally:
+            await host.close()
+    assert config.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("all_plugins", [True, False])
+async def test_watch_all_retains_stops_for_skipped_packages_but_plain_start_resets_them(
+    tmp_path, all_plugins
+):
+    configure(tmp_path, index=PluginRequest(source="pypi:example", enabled=True))
+    host = await Host.create(tmp_path)
+    try:
+        await host.state.stopped("index", True)
+        host.watch.configure(None, all_plugins)
+        assert not host.watch.targets()
+        await host.start(apply=False)
+        assert (await host.state.plugin("index"))["stopped"] is all_plugins
+    finally:
+        await host.close()

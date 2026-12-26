@@ -113,6 +113,12 @@ class SourceWatch:
         for name, root in targets.items():
             if not (await self.host.state.plugin(name))["last_candidate"]:
                 self._initial[name] = await self._hash(name, root)
+        # Choosing a different source to watch must not resume any manual
+        # stop, including packages that cannot themselves be watched.
+        if self.plugin_id is not None or self.all_plugins:
+            return {
+                row["id"] for row in await self.host.state.plugins() if row["stopped"]
+            }
         return set(targets)
 
     def operation(self, identifier):

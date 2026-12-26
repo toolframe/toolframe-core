@@ -200,9 +200,11 @@ must have a local project directory with `pyproject.toml`, for example
 Neither flag changes the configured sources, package versions or watch settings.
 
 Core waits for stable content before rebuilding. It reloads enabled plugins and
-only validates disabled or manually stopped ones. A watched plugin stays stopped
-across a restart until you explicitly resume it. Watch never migrates existing
-data, forces termination or restarts Core.
+only validates disabled or manually stopped ones. Starting with either watch
+flag preserves all manual stops, including unselected and skipped plugins.
+Without a flag, only plugins watched through TOML keep their manual stops on
+restart. Use `plugin enable`, `plugin reload` or `apply` to resume them.
+Watch never migrates existing data, forces termination or restarts Core.
 
 #### Follow a rebuild
 
