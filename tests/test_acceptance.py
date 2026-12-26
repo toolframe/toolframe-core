@@ -9,7 +9,7 @@ import pytest
 import tomlkit
 from dependencies import source as dependency_source
 from dependencies import wheelhouse
-from test_host import fixture_source, host, operate  # noqa: F401
+from test_host import fixture_source, held_echo, host, operate  # noqa: F401
 from toolframe_sdk import PluginError
 
 from toolframe_core.api import create_app
@@ -189,7 +189,15 @@ async def test_migration_requires_review_and_lost_commit_ack_never_restarts_old_
     )
     assert applied["error"]["code"] == "forward_repair_required", applied
     assert "alpha" not in host.runtimes
-    assert (await host.status())["forward_repair"]
+    status = await host.status()
+    assert status["forward_repair"] and not status["ready"]
+    (repair,) = [
+        item
+        for item in status["diagnoses"]
+        if item["code"] == "forward_repair_required"
+    ]
+    assert repair["plugin_id"] == "alpha"
+    assert repair["evidence"] == {"repair_required": True}
     monkeypatch.setattr(host, "admin", real_admin)
     info = await host.admin(host.runtimes["sql-sqlite"], "inspect", {"owner": "alpha"})
     assert info["revision"] == "v2"
@@ -202,7 +210,11 @@ async def test_migration_requires_review_and_lost_commit_ack_never_restarts_old_
     assert await host.call_service("alpha", "alpha.service", "read", {}) == [
         {"id": 1, "label": "survives", "version": 1}
     ]
-    assert (await host.status())["forward_repair"] is None
+    status = await host.status()
+    assert status["forward_repair"] is None
+    assert not any(
+        item["code"] == "forward_repair_required" for item in status["diagnoses"]
+    )
 
 
 async def test_optional_provider_failure_keeps_business_running(host, tmp_path):
@@ -309,7 +321,15 @@ async def test_business_health_and_expiry_are_separate_from_core_and_optional_re
                 await asyncio.wait_for(probe_started.wait(), timeout=12)
                 async with host.mutation:
                     host.runtimes["alpha"].observed = 0
+                    assert (await host.status())["diagnoses"] == []
+                    host.runtimes["alpha"].observed = 123.0
                     stale = await host.status()
+                    (diagnosis,) = stale["diagnoses"]
+                    assert diagnosis["code"] == "stale_health"
+                    assert diagnosis["evidence"] == {
+                        "observed_at": 123.0,
+                        "health_fresh": False,
+                    }
                     assert stale["ready"] and stale["degraded"]
                     assert not stale["plugins"][0]["healthy"]
                     with pytest.raises(PluginError, match="unavailable"):
@@ -490,26 +510,22 @@ async def test_resume_barrier_never_admits_a_partial_cohort(host):
 async def test_cancel_during_drain_retains_generation_and_does_not_cancel_admitted_call(
     host, tmp_path
 ):
-    source = fixture_source(tmp_path, "alpha")
-    assert (await operate(host, "add", source=str(source), enable=True))[
-        "status"
-    ] == "succeeded"
-    old = host.runtimes["alpha"].generation
-    call = asyncio.create_task(
-        host.call_service("alpha", "alpha.service", "echo", {"delay": 2})
-    )
-    await until(lambda: bool(host.roots))
-    operation = await host.submit("reload", {"id": "alpha"})
+    async with held_echo(host, tmp_path) as call:
+        old = host.runtimes["alpha"].generation
+        operation = await host.submit("reload", {"id": "alpha"})
 
-    async def is_draining():
-        return (await host.state.operation(operation["id"]))["phase"] == "draining"
+        async def is_draining():
+            return (await host.state.operation(operation["id"]))["phase"] == "draining"
 
-    await until(is_draining)
-    host.cancellations.add(operation["id"])
-    host.changed.set()
-    result = await host.wait_operation(operation["id"])
-    assert result["status"] == "cancelled", result
-    assert host.runtimes["alpha"].generation == old and host.runtimes["alpha"].admitted
+        await until(is_draining)
+        host.cancellations.add(operation["id"])
+        host.changed.set()
+        result = await host.wait_operation(operation["id"])
+        assert result["status"] == "cancelled", result
+        assert (
+            host.runtimes["alpha"].generation == old and host.runtimes["alpha"].admitted
+        )
+        assert not call.done()
     assert await call == {"version": "old"}
 
 

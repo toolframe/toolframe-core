@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import httpx
@@ -16,7 +17,7 @@ from toolframe_core.host import Host
 
 
 def fixture_source(
-    directory, name, *, dependency=None, version="old", delay=0, broken=False
+    directory, name, *, dependency=None, version="old", delay=0, broken=False, gate=None
 ):
     source = directory / name
     package = source / "fixture"
@@ -43,6 +44,14 @@ packages=["fixture"]
         if dependency
         else f"return {{'version': '{version}'}}"
     )
+    if gate is not None:
+        response = f"""if params.get('hold'):
+            from pathlib import Path
+            gate = Path({str(gate)!r})
+            (gate / 'started').touch()
+            while not (gate / 'release').exists():
+                await asyncio.sleep(0.01)
+        {response}"""
     (package / "__init__.py").write_text(f"""import asyncio
 from toolframe_sdk import AuthorizationSpec, ScopeSpec, Plugin, PluginDefinition, ServiceSpec, MethodSpec, Requirement
 plugin=PluginDefinition(authorization=AuthorizationSpec(scopes={{"{name}.use":ScopeSpec(title="Use fixture")}}), id='{name}',factory='fixture:Example', requires={requires},
@@ -55,6 +64,27 @@ class Example(Plugin):
         {response}
 """)
     return source
+
+
+@asynccontextmanager
+async def held_echo(host, tmp_path):
+    """Keep a real worker call in flight until the reload has settled."""
+    gate = tmp_path / "echo-gate"
+    gate.mkdir()
+    source = fixture_source(tmp_path, "alpha", gate=gate)
+    added = await operate(host, "add", id="alpha", source=str(source), enable=True)
+    assert added["status"] == "succeeded", added
+    async with asyncio.TaskGroup() as tasks:
+        call = tasks.create_task(
+            host.call_service("alpha", "alpha.service", "echo", {"hold": True})
+        )
+        try:
+            async with asyncio.timeout(12):
+                while not (gate / "started").exists():
+                    await asyncio.sleep(0.01)
+            yield call
+        finally:
+            (gate / "release").touch()
 
 
 async def operate(host, action, /, **params):
@@ -189,25 +219,19 @@ async def test_activation_failure_recovers_old_snapshot_once(host, tmp_path):
 
 
 async def test_drain_timeout_preserves_generation_and_reopens_admission(host, tmp_path):
-    source = fixture_source(tmp_path, "alpha")
-    assert (await operate(host, "add", id="alpha", source=str(source), enable=True))[
-        "status"
-    ] == "succeeded"
-    old = host.runtimes["alpha"].generation
-    host.composition.runtime.drain_timeout = 0.05
-    atomic_write(host.config.path, tomlkit.dumps(host.composition.model_dump()))
-    call = asyncio.create_task(
-        host.call_service("alpha", "alpha.service", "echo", {"delay": 5})
-    )
-    await asyncio.sleep(0.01)
-    result = await operate(host, "reload", id="alpha")
-    assert (
-        result["status"] == "failed" and result["error"]["code"] == "drain_timeout"
-    ), result
-    assert host.runtimes["alpha"].generation == old
-    assert await host.call_service("alpha", "alpha.service", "echo", {}) == {
-        "version": "old"
-    }
+    async with held_echo(host, tmp_path) as call:
+        old = host.runtimes["alpha"].generation
+        host.composition.runtime.drain_timeout = 0.05
+        atomic_write(host.config.path, tomlkit.dumps(host.composition.model_dump()))
+        result = await operate(host, "reload", id="alpha")
+        assert (
+            result["status"] == "failed" and result["error"]["code"] == "drain_timeout"
+        ), result
+        assert host.runtimes["alpha"].generation == old
+        assert await host.call_service("alpha", "alpha.service", "echo", {}) == {
+            "version": "old"
+        }
+        assert not call.done()
     assert await call == {"version": "old"}
 
 
@@ -217,8 +241,13 @@ async def test_missing_dependency_is_visible_and_recovers_when_provider_added(
     source = fixture_source(tmp_path, "consumer", dependency="alpha")
     result = await operate(host, "add", id="consumer", source=str(source), enable=True)
     assert result["status"] == "succeeded", result
-    assert (await host.status())["plugins"][0]["blocked_by"] == ["alpha.service"]
-    report = (await host.status())["dependency_graph"]
+    status = await host.status()
+    assert status["plugins"][0]["blocked_by"] == ["alpha.service"]
+    assert status["plugins"][0]["health_observed_at"] is None
+    (diagnosis,) = status["diagnoses"]
+    assert diagnosis["code"] == "missing_required_service"
+    assert diagnosis["plugin_id"] == "consumer"
+    report = status["dependency_graph"]
     assert report["edges"][0]["state"] == "missing"
     source = fixture_source(tmp_path, "alpha")
     result = await operate(host, "add", id="alpha", source=str(source), enable=True)
@@ -226,7 +255,10 @@ async def test_missing_dependency_is_visible_and_recovers_when_provider_added(
     assert await host.call_service("consumer", "consumer.service", "echo", {}) == {
         "version": "old"
     }
-    report = (await host.status())["dependency_graph"]
+    status = await host.status()
+    assert status["diagnoses"] == []
+    report = status["dependency_graph"]
+    assert all(item["health_observed_at"] > 0 for item in report["nodes"])
     assert report["edges"][0]["target"] == "alpha"
     assert report["edges"][0]["state"] == "resolved"
 

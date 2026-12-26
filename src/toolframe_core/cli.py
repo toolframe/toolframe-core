@@ -490,9 +490,8 @@ def _explain_status(report):
         print("No plugin diagnoses reported.")
     else:
         for diagnosis in diagnoses:
-            print(
-                f"{diagnosis['plugin_id']} [{diagnosis['code']}]: {diagnosis['summary']}"
-            )
+            subject = diagnosis["plugin_id"] or "Application"
+            print(f"{subject} [{diagnosis['code']}]: {diagnosis['summary']}")
             print(f"  {diagnosis['next_step']}")
 
 

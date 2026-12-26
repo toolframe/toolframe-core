@@ -37,6 +37,44 @@ def test_json_flag_survives_before_and_after_nested_subcommands():
         assert cli.parser().parse_args(arguments).json is True
 
 
+def test_explanations_preserve_json_and_readiness_exit_codes(
+    tmp_path, monkeypatch, capsys
+):
+    home = initialized_home(tmp_path)
+    report = {
+        "ready": True,
+        "application": "degraded",
+        "diagnoses": [
+            {
+                "code": "optional_service_missing",
+                "plugin_id": "app",
+                "summary": "Optional service unavailable.",
+                "next_step": "Review the binding.",
+                "evidence": {"requirement": "optional"},
+            }
+        ],
+    }
+
+    def handler(request):
+        assert request.method == "GET"
+        assert request.url.path == "/_toolframe/v1/status"
+        return httpx.Response(200, json=report)
+
+    install_client(monkeypatch, handler)
+    args = ["--home", str(home), "status", "--check", "--explain"]
+    assert cli.main(args) == 0
+    text = capsys.readouterr().out
+    assert "Application: degraded" in text
+    assert "app [optional_service_missing]" in text
+    assert "Review the binding." in text
+    assert cli.main([*args, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == report
+    report.update(ready=False, application="not_ready")
+    report["diagnoses"][0].update(plugin_id=None, code="forward_repair_required")
+    assert cli.main(args) == 3
+    assert "Application [forward_repair_required]" in capsys.readouterr().out
+
+
 def test_plan_wire_shape_has_no_force_and_supports_no_wait(
     tmp_path, monkeypatch, capsys
 ):

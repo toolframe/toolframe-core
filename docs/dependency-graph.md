@@ -36,11 +36,21 @@ permission as the status table and is not exposed through public business APIs.
 step. `toolframe status --json` and the management status API include a
 `diagnoses` array. Each entry has a stable `code`, the affected `plugin_id`,
 a `summary`, a `next_step`, and `evidence` from the same status snapshot.
-`missing_required_service` and `optional_service_missing` identify a service
-and binding. `stale_health` includes the last observation time in Unix seconds
-for an active plugin whose health has expired. Diagnoses use the status read
-permission. Application readiness and the `--check` exit code keep their
-existing meaning.
+Use `--json` to keep the machine-readable response even with `--explain`.
+The `--check` exit code still follows application readiness.
+
+- `missing_required_service` and `optional_service_missing` report the binding
+  alias, requirement, service ID and version. The existing `service` field
+  retains its display label. Use `service_id` and `version` for comparisons.
+  The `resolution` is `disabled`, `stopped`, `removed`, `ambiguous` or `missing`.
+  When no single provider matches, `target_plugin_id` is null.
+- `stale_health` reports `observed_at` in Unix seconds and `health_fresh` as
+  false for an active plugin whose last health observation expired. Plugins
+  awaiting their first observation have no stale-health diagnosis.
+- `forward_repair_required` identifies each known owner of a pending schema
+  change. If no owner is known, `plugin_id` is null. Evidence contains only
+  `repair_required: true`. Check the operation and the `forward_repair`
+  record before [recovering the original store](sql-storage.md).
 
 `GET /_toolframe/v1/status` and `toolframe status --json` include an additive
 `dependency_graph` field with `schema_version: 1`:
@@ -48,8 +58,8 @@ existing meaning.
 | Field | Meaning |
 | --- | --- |
 | `basis` | `selected`: the definitions currently selected by core. |
-| `nodes` | Plugin identity, selected version, desired enablement, Cordis state, health freshness, in-flight count and blockers. Unresolved service/provider nodes have `kind: unresolved`. |
-| `edges` | Consumer `source`, supplier `target`, `kind` (`required`, `optional`, `presentation`), exact `label`, and binding `state` (`resolved`, `missing`, `inactive`). Presentation edges also include resource IDs and publication state. |
+| `nodes` | Plugin identity, selected version, desired enablement, Cordis state, health freshness, `health_observed_at` in Unix seconds or null, in-flight count and blockers. Unresolved service/provider nodes have `kind: unresolved`. |
+| `edges` | Consumer `source`, supplier `target`, `kind` (`required`, `optional`, `presentation`), exact `label`, and binding `state` (`resolved`, `missing`, `inactive`). Service edges include `service`, `version` and `explicit_binding` (a known plugin ID or null). Presentation edges include resource IDs and publication state. |
 | `impacts[id][reload\|disable]` | `affected` from the same `Graph.affected` used by lifecycle operations, `required_dependents`, additional `presentation_providers`, `optional_consumers` of any affected worker, and `presentations` that may reconnect/refresh. |
 
 Selected definitions always win over a newer validated candidate. For inactive

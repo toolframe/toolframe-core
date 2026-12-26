@@ -55,6 +55,36 @@ def wait_for_activation(read_status, enabled, server, log_path, *, timeout=300):
         time.sleep(0.1)
 
 
+def verify_entry_service(request, *, offline, timeout=30):
+    """Confirm admission on the business route before issuing a single write."""
+    service = "/_toolframe/v1/services/entry-register/entry-register.entries/"
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            entries = request(service + "list_entries", {})
+            break
+        except urllib.error.HTTPError as error:
+            if error.code != 503:
+                raise
+            with error:
+                code = json.load(error)["error"]["code"]
+            if code not in {"dependency_unavailable", "plugin_reloading"}:
+                raise
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Entry Register is unavailable: {code}") from error
+            time.sleep(0.25)
+
+    if not offline:
+        assert entries["count"] == 0, "Expected an empty application before the write"
+        created = request(
+            service + "create_entry", {"label": "Release acceptance", "value": -2.5}
+        )
+        assert created["version"] == 1
+        entries = request(service + "list_entries", {})
+    assert entries["count"] == 1 and entries["entries"][0]["value"] == -2.5
+    return entries["entries"][0]
+
+
 @managed_verification
 def main():
     parser = argparse.ArgumentParser()
@@ -301,21 +331,9 @@ def main():
                                     "Offline recreation changed the selected host or worker wheels"
                                 )
                             reports.update(evidence)
-                        service = "/_toolframe/v1/services/entry-register/entry-register.entries/"
-                        if not offline:
-                            created = request(
-                                home,
-                                endpoint,
-                                service + "create_entry",
-                                {"label": "Release acceptance", "value": -2.5},
-                            )
-                            assert created["version"] == 1
-                        entries = request(home, endpoint, service + "list_entries", {})
-                        assert (
-                            entries["count"] == 1
-                            and entries["entries"][0]["value"] == -2.5
+                        outcome["retained_entry"] = verify_entry_service(
+                            partial(request, home, endpoint), offline=offline
                         )
-                        outcome["retained_entry"] = entries["entries"][0]
                         op = (
                             request(
                                 home,

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import subprocess
 import time
 import tomllib
@@ -184,6 +185,24 @@ def verify(args):
         == f"toolframe {version}"
     )
     report["version"] = version
+    # Verify the prebuilt executable in each final image, including Distroless.
+    dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
+    pin = re.search(
+        r"^FROM ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64} AS upstream-uv$",
+        dockerfile.read_text(),
+        re.MULTILINE,
+    )
+    assert pin, "Expected a digest-pinned official uv image"
+    report["uv"] = docker(
+        *run,
+        "--network",
+        "none",
+        "--entrypoint",
+        "/usr/local/bin/uv",
+        args.image,
+        "--version",
+    ).stdout.strip()
+    assert report["uv"].split()[:2] == ["uv", pin[1]], report["uv"]
     # A fresh container must have an offline Core, even without any application volume.
     docker(*run, "--network", "none", args.image, "--offline", "--help")
     report["cold_offline_core"] = True
@@ -191,6 +210,12 @@ def verify(args):
         "import bz2, ctypes, importlib.util, lzma, os, pathlib, platform, sqlite3, ssl; "
         "assert os.getuid() == 65532; "
         "assert platform.python_version() == '3.14.7'; "
+        "uv = pathlib.Path(os.environ['TOOLFRAME_UV']); "
+        "assert uv == pathlib.Path('/usr/local/bin/uv'); "
+        "header = uv.open('rb').read(20); "
+        "assert header[:6] == b'\\x7fELF\\x02\\x01'; "
+        "assert int.from_bytes(header[18:20], 'little') == {'x86_64': 62, 'aarch64': 183}[platform.machine()]; "
+        "assert all((pathlib.Path('/usr/share/doc/uv') / name).read_text() for name in ('LICENSE-MIT', 'LICENSE-APACHE')); "
         "assert not os.path.lexists('/opt/toolframe-ci-index'), 'CI wheel index remains in the image'; "
         "assert 'UV_INDEX' not in os.environ and 'UV_INDEX_STRATEGY' not in os.environ, 'CI uv environment remains in the image'; "
         "assert not pathlib.Path('/data/toolframe.toml').exists(); "

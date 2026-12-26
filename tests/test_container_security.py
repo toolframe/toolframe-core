@@ -25,7 +25,16 @@ def report(*findings):
                 "Target": "test-image",
                 "Packages": [{"Name": "libc6", "Version": "2.41"}],
                 "Vulnerabilities": list(findings),
-            }
+            },
+            {
+                "Class": "lang-pkgs",
+                "Type": "rustbinary",
+                "Target": "usr/local/bin/uv",
+                "Packages": [
+                    {"Name": "uv", "Version": "0.13.17"},
+                    {"Name": "test-package", "Version": "1.0"},
+                ],
+            },
         ],
     }
 
@@ -60,6 +69,32 @@ def test_unfixed_findings_remain_visible_without_blocking():
 
 def test_valid_clean_report_passes():
     assert security.evaluate(report()) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"Target": "usr/local/bin/uvx"},
+        {"Type": "cargo"},
+        {"Class": "os-pkgs"},
+        {"Packages": [{"Name": "uv", "Version": "0.13.17"}]},
+        {"Packages": [{"Name": "test-package", "Version": "1.0"}]},
+    ],
+)
+def test_scan_must_cover_the_installed_uv_binary_and_its_dependencies(change):
+    source = report()
+    source["Results"][1].update(change)
+    with pytest.raises(ValueError, match="uv"):
+        security.evaluate(source)
+
+
+def test_upstream_uv_findings_block_publication_and_remain_in_the_report():
+    source = report()
+    source["Results"][1]["Vulnerabilities"] = [finding("MEDIUM", "1.1")]
+    findings, blockers = security.evaluate(source)
+    assert findings == blockers and len(blockers) == 1
+    assert blockers[0]["Target"] == "usr/local/bin/uv"
+    assert "TEST-ADVISORY" in security.summary(findings, blockers)
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def evaluate(report, *, variant="standard"):
-    """Return all findings and blockers; reject missing or incomplete OS scans."""
+    """Return all findings and blockers. Require both OS and uv inventories."""
     if not isinstance(report, dict) or report.get("SchemaVersion") != 2:
         raise ValueError("Expected a Trivy schema 2 report")
     os_info = report.get("Metadata", {}).get("OS", {})
@@ -30,6 +30,19 @@ def evaluate(report, *, variant="standard"):
     }
     if not packages:
         raise ValueError("A nonempty Debian package scan is required")
+    # An OS-only scan would miss advisories in the prebuilt uv executable.
+    uv_packages = {
+        item["Name"]
+        for result in results
+        if isinstance(result, dict)
+        and result.get("Class") == "lang-pkgs"
+        and result.get("Type") == "rustbinary"
+        and result.get("Target") in ("usr/local/bin/uv", "/usr/local/bin/uv")
+        for item in result.get("Packages", [])
+        if isinstance(item, dict) and item.get("Name") and item.get("Version")
+    }
+    if "uv" not in uv_packages or len(uv_packages) < 2:
+        raise ValueError("The uv executable or its dependency inventory is missing")
     if variant == "distroless":
         required = (
             Path(__file__).resolve().parents[1]

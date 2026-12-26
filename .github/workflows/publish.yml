@@ -25,10 +25,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14.7'
-      - name: Require the exact project version tag
+      - name: Require the exact project version tag on main
         run: python scripts/ci/check-release.py --ref "$GITHUB_REF"
       - name: Check public native download verification
         run: python -m unittest discover -s scripts/ci -p test_verify_native_downloads.py
@@ -233,4 +234,3 @@ jobs:
       publish: true
       release_artifacts: true
       full_acceptance: true
-      rebuild_uv: ${{ inputs.rebuild }}
