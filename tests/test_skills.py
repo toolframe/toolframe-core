@@ -35,6 +35,8 @@ def test_init_delivers_complete_skill(tmp_path, capsys, template):
     assert result["skill"]["status"] == "installed"
     destination = Path(result["skill"]["path"])
     assert destination == home / ".agents/skills" / SKILL_NAME
+    guidance = (destination / "references/operations.md").read_text()
+    assert "toolframe test --pytest" in guidance and "toolframe_application" in guidance
     with as_file(bundled_skill()) as source:
         for path in source.rglob("*"):
             if path.is_file() and path.relative_to(source).parts[0] != "evals":

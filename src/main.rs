@@ -8,6 +8,23 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, process::Stdio};
 use tokio::process::Command;
 
+fn testing_plugin(arguments: &[std::ffi::OsString]) -> bool {
+    // Only the top-level subcommand selects a profile. A home, source or
+    // plugin named "test" must not change the profile of another command.
+    let mut args = arguments.iter();
+    while let Some(argument) = args.next() {
+        match argument.to_str() {
+            Some("--home") => {
+                args.next();
+            }
+            Some("--json") => continue,
+            Some(value) if value.starts_with("--home=") => continue,
+            _ => return argument == "test",
+        }
+    }
+    false
+}
+
 fn tracing_requested(value: Option<&str>) -> Result<bool> {
     match value
         .unwrap_or("false")
@@ -126,9 +143,12 @@ async fn main() -> Result<()> {
     fs::create_dir_all(&root)?;
     let mut fingerprint = Sha256::new();
     let python_request = python_request(env::consts::OS, env::consts::ARCH)?;
-    let postgres = env::var("TOOLFRAME_CORE_STATE_BACKEND").as_deref() == Ok("postgresql")
-        || forwarded.iter().any(|argument| argument == "state");
-    let tracing = tracing_requested(env::var("TOOLFRAME_TRACING_ENABLED").ok().as_deref())?;
+    let testing = testing_plugin(&forwarded);
+    let postgres = !testing
+        && (env::var("TOOLFRAME_CORE_STATE_BACKEND").as_deref() == Ok("postgresql")
+            || forwarded.iter().any(|argument| argument == "state"));
+    let tracing =
+        !testing && tracing_requested(env::var("TOOLFRAME_TRACING_ENABLED").ok().as_deref())?;
     let mcp = mcp_requested(&forwarded);
     let core_requirement = if mcp {
         concat!("toolframe-core[mcp]==", env!("CARGO_PKG_VERSION"))
@@ -306,6 +326,18 @@ mod tests {
         }
         assert!(python_request("windows", "x86_64").is_err());
         assert!(python_request("linux", "arm").is_err());
+    }
+
+    #[test]
+    fn only_the_test_command_ignores_application_profiles() {
+        let selected = |values: &[&str]| {
+            super::testing_plugin(&values.iter().map(Into::into).collect::<Vec<_>>())
+        };
+        assert!(selected(&["test", "state"]));
+        assert!(selected(&["--json", "--home", "app", "test"]));
+        assert!(selected(&["--home=app", "test"]));
+        assert!(!selected(&["--home", "test", "serve"]));
+        assert!(!selected(&["plugin", "status", "test"]));
     }
 
     #[test]
