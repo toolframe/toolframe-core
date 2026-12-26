@@ -21,12 +21,17 @@ from packaging.version import Version
 from toolframe_sdk import PluginError
 
 from .process import stop_group
-from .redaction import redact
+from .redaction import SENSITIVE_KEY, redact
 
 _DEFAULT_ADAPTER = "toolframe-testkit[pytest]==0.3.0"
 _SCRIPT = "toolframe-test-adapter"
 _EXIT = {"passed": 0, "failed": 1, "error": 2, "timeout": 124, "interrupted": 130}
 _MAX_RESPONSE = 65536
+# A report string may contain a quoted key or JSON embedded in another string.
+_CREDENTIAL = re.compile(
+    rf"""(?:{SENSITIVE_KEY.pattern}|dsn)(?:\\?["'])?\s*[:=]|://[^/\s]+@""",
+    re.IGNORECASE,
+)
 
 
 class _TestError(Exception):
@@ -142,11 +147,12 @@ def _safe_text(value, limit=512):
         and bool(value.strip())
         and value.isprintable()
         and redact(value, ()) == value
-        and not re.search(
-            r"(?i)(?:password|secret|token|credential|api[_-]?key|authorization|dsn)\s*[:=]|://[^/\s]+@",
-            value,
-        )
+        and not _CREDENTIAL.search(value)
     )
+
+
+def _safe_log_directory(value):
+    return _safe_text(value, 4096) and Path(value).is_absolute()
 
 
 def _response(data, returncode):
@@ -173,10 +179,7 @@ def _response(data, returncode):
         or returncode != _EXIT[status]
         or not _safe_text(result.get("summary"))
         or "log_directory" not in result
-        or (
-            logs is not None
-            and not (_safe_text(logs, 4096) and Path(logs).is_absolute())
-        )
+        or (logs is not None and not _safe_log_directory(logs))
     ):
         raise invalid
     # Never relay arbitrary extension fields, captured pytest output or tracebacks.
@@ -361,5 +364,6 @@ def run_test(arguments):
             parent.mkdir(parents=True, exist_ok=True)
             logs = tempfile.mkdtemp(prefix="core-", dir=parent)
             (Path(logs) / "status.log").write_text(report["status"] + "\n")
-            report["log_directory"] = logs
+            if _safe_log_directory(logs):
+                report["log_directory"] = logs
     return _emit(report, getattr(arguments, "json", False))

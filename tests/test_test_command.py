@@ -287,21 +287,90 @@ def test_other_commands_and_help_need_no_test_environment(plugin, monkeypatch, c
         {"exit_code": False},
         {"exit_code": 1},
         {"exit_code": 0.0},
+        {"summary": ["Ready"]},
         {"summary": " "},
         {"summary": "token=private-sentinel"},
+        {"summary": 'config: {"db_password": "private-sentinel"}'},
+        {"summary": r"config: {\"api_key\":\"private-sentinel\"}"},
+        {"summary": "'Authorization': 'Basic private-sentinel'"},
+        {"summary": '"dsn" = "private-sentinel"'},
         {"summary": "Bearer private-sentinel"},
         {"summary": "oops\nprivate-sentinel"},
         {"summary": "x" * 513},
         {"log_directory": "."},
         {"log_directory": {}},
+        {"log_directory": "/logs/\nprivate-sentinel"},
         {"checks": {}},
+        {"checks": ["ready", {"token": "private-sentinel"}]},
+        {"checks": ["ready", ""]},
         {"checks": ["secret=private-sentinel"]},
         {"plugin_id": ["example"]},
+        {"plugin_id": " "},
     ],
 )
 def test_rejects_unsafe_or_inconsistent_adapter_fields(change):
     with pytest.raises(testing._TestError, match="Invalid toolframe-test-adapter"):
         testing._response(json.dumps({**_SUCCESS, **change}).encode(), 0)
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"summary": "CI saw passphrase=private-sentinel"},
+        {"checks": ["ready", 'config: {"access_token": "private-sentinel"}']},
+        {"plugin_id": "'API-Key' = 'private-sentinel'"},
+        {"log_directory": '/logs/"client_secret":"private-sentinel"/run'},
+    ],
+    ids=["summary", "checks", "plugin_id", "log_directory"],
+)
+def test_credential_in_any_report_field_rejects_the_whole_reply(
+    plugin, change, as_json, capsys
+):
+    wheel = adapter(plugin / "links", f"print(json.dumps(result | {change!r}))")
+    args = ["test", "--adapter", str(wheel)]
+    code = cli.main([*args, "--json"] if as_json else args)
+    out, err = capsys.readouterr()
+    assert "private-sentinel" not in out + err
+    assert code == 2
+    if as_json:
+        assert not err
+        result = json.loads(out)
+        assert result == dict(
+            _SUCCESS, status="error", exit_code=2, summary=result["summary"]
+        )
+        assert "Invalid toolframe-test-adapter" in result["summary"]
+    else:
+        assert not out and "Invalid toolframe-test-adapter" in err
+
+
+def test_safe_references_to_credential_names_survive_the_protocol(plugin, capsys):
+    reply = dict(
+        _SUCCESS,
+        summary='Password checks passed. {"status":"ready"}',
+        plugin_id="token-validator",
+        checks=["API key validation", "Passphrase checks", "安裝成功"],
+        log_directory=str(plugin / "secret checks"),
+    )
+    wheel = adapter(plugin / "links", f"print(json.dumps({reply!r}))")
+    assert cli.main(["test", "--adapter", str(wheel), "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert not err and json.loads(out) == reply
+
+
+@pytest.mark.parametrize("status,code", [("timeout", 124), ("interrupted", 130)])
+def test_fallback_diagnostic_never_prints_credentials_in_its_path(
+    plugin, status, code, monkeypatch, capsys
+):
+    async def abort(arguments):
+        return testing._report(status, "Stopped")
+
+    monkeypatch.setattr(testing, "_run", abort)
+    parent = plugin / "passphrase=private-sentinel"
+    assert cli.main(["test", "--output-directory", str(parent), "--json"]) == code
+    out, err = capsys.readouterr()
+    assert "private-sentinel" not in out + err
+    assert json.loads(out)["log_directory"] is None
 
 
 @pytest.mark.parametrize(

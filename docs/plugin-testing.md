@@ -114,11 +114,18 @@ tracebacks, pytest output or unredacted logs in the report.
 }
 ```
 
-Include all five fields through `log_directory`. Use a nonempty printable
-single-line summary up to 512 characters and an absolute log directory path
-or `null`. Core also accepts a safe `plugin_id` string and `checks` array of
-strings. Other fields are discarded. A malformed report, inconsistent status
-or mismatched process exit yields an error.
+Include all five fields through `log_directory`. Core also accepts a
+`plugin_id` string and a `checks` array of strings. Use nonempty, printable
+single-line text up to 512 characters for the summary, plugin ID and each
+check. Supply an absolute log directory path of up to 4096 printable
+characters or `null`. Core discards other fields.
+
+Core rejects the whole report if any of these strings contains a recognizable
+credential assignment, including a passphrase or a quoted password key in
+embedded JSON. Descriptive text such as `Password checks passed` is safe.
+Adapters must still remove private values before writing reports and logs.
+A malformed report, inconsistent status or mismatched process exit yields
+an error.
 
 | Status | Integer exit code | Meaning |
 | --- | ---: | --- |
@@ -131,4 +138,5 @@ or mismatched process exit yields an error.
 Return the same code from the adapter process. An external timeout or Ctrl-C
 takes precedence over a late result. Core keeps the valid log path if available.
 If an interruption or timeout leaves no adapter logs, Core writes a status-only
-diagnostic when the output directory is writable.
+diagnostic when the output directory is writable. Core returns `null` if that
+diagnostic path fails the same safety checks.
