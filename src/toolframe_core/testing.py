@@ -27,9 +27,10 @@ _DEFAULT_ADAPTER = "toolframe-testkit[pytest]==0.3.0"
 _SCRIPT = "toolframe-test-adapter"
 _EXIT = {"passed": 0, "failed": 1, "error": 2, "timeout": 124, "interrupted": 130}
 _MAX_RESPONSE = 65536
-# A report string may contain a quoted key or JSON embedded in another string.
+# Each JSON encoding adds backslashes before a quoted key's closing quote.
+# Match the run directly in the bounded text without recursively decoding it.
 _CREDENTIAL = re.compile(
-    rf"""(?:{SENSITIVE_KEY.pattern}|dsn)(?:\\?["'])?\s*[:=]|://[^/\s]+@""",
+    rf"""(?:{SENSITIVE_KEY.pattern}|dsn)(?:\\*["'])?\s*[:=]|://[^/\s]+@""",
     re.IGNORECASE,
 )
 

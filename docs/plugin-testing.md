@@ -121,8 +121,9 @@ check. Supply an absolute log directory path of up to 4096 printable
 characters or `null`. Core discards other fields.
 
 Core rejects the whole report if any of these strings contains a recognizable
-credential assignment, including a passphrase or a quoted password key in
-embedded JSON. Descriptive text such as `Password checks passed` is safe.
+credential assignment, including a passphrase or an `Authorization` header
+in repeatedly escaped JSON. Messages that only mention a field name, such
+as `Password checks passed`, are safe.
 Adapters must still remove private values before writing reports and logs.
 A malformed report, inconsistent status or mismatched process exit yields
 an error.

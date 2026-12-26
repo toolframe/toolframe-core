@@ -313,6 +313,13 @@ def test_rejects_unsafe_or_inconsistent_adapter_fields(change):
         testing._response(json.dumps({**_SUCCESS, **change}).encode(), 0)
 
 
+def _nested_message(payload, depth=2):
+    text = json.dumps(payload)
+    for _ in range(depth):
+        text = json.dumps({"message": text})
+    return text
+
+
 @pytest.mark.parametrize("as_json", [True, False])
 @pytest.mark.parametrize(
     "change",
@@ -321,8 +328,25 @@ def test_rejects_unsafe_or_inconsistent_adapter_fields(change):
         {"checks": ["ready", 'config: {"access_token": "private-sentinel"}']},
         {"plugin_id": "'API-Key' = 'private-sentinel'"},
         {"log_directory": '/logs/"client_secret":"private-sentinel"/run'},
+        {
+            "summary": _nested_message(
+                {"headers": {"aUthORIZatioN": "Basic private-sentinel"}}
+            )
+        },
+        {"checks": ["ready", _nested_message({"passphrase": "private-sentinel"}, 3)]},
+        {"plugin_id": _nested_message({"client_secret": "private-sentinel"})},
+        {"log_directory": "/logs/" + _nested_message({"dsn": "private-sentinel"}, 5)},
     ],
-    ids=["summary", "checks", "plugin_id", "log_directory"],
+    ids=[
+        "summary",
+        "checks",
+        "plugin_id",
+        "log_directory",
+        "nested-summary",
+        "nested-checks",
+        "nested-plugin-id",
+        "nested-log-directory",
+    ],
 )
 def test_credential_in_any_report_field_rejects_the_whole_reply(
     plugin, change, as_json, capsys
@@ -344,18 +368,29 @@ def test_credential_in_any_report_field_rejects_the_whole_reply(
         assert not out and "Invalid toolframe-test-adapter" in err
 
 
-def test_safe_references_to_credential_names_survive_the_protocol(plugin, capsys):
+@pytest.mark.parametrize("as_json", [True, False])
+def test_safe_references_to_credential_names_survive_the_protocol(
+    plugin, as_json, capsys
+):
+    details = _nested_message(
+        {"header": "Authorization", "scopes": ["token", "password"], "status": 401}
+    )
     reply = dict(
         _SUCCESS,
-        summary='Password checks passed. {"status":"ready"}',
+        summary=f"Password checks passed. {details} See logs.",
         plugin_id="token-validator",
         checks=["API key validation", "Passphrase checks", "安裝成功"],
         log_directory=str(plugin / "secret checks"),
     )
     wheel = adapter(plugin / "links", f"print(json.dumps({reply!r}))")
-    assert cli.main(["test", "--adapter", str(wheel), "--json"]) == 0
+    args = ["test", "--adapter", str(wheel)]
+    assert cli.main([*args, "--json"] if as_json else args) == 0
     out, err = capsys.readouterr()
-    assert not err and json.loads(out) == reply
+    assert not err
+    if as_json:
+        assert json.loads(out) == reply
+    else:
+        assert out == f"{reply['summary']}\nLogs: {reply['log_directory']}\n"
 
 
 @pytest.mark.parametrize("status,code", [("timeout", 124), ("interrupted", 130)])
