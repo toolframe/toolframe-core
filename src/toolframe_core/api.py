@@ -27,6 +27,7 @@ from toolframe_sdk.tracing import TracingMiddleware
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from . import context
 from .access import CONTEXT_HEADER, PASSWORD_COOKIE, operation_scopes
 from .gateway import return_path
 from .network import trusted
@@ -399,6 +400,13 @@ def create_app(host, *, manage_lifespan=True):
             "<button>Open application</button></form><p>On the server, run <code>toolframe open</code> for a local sign-in link. "
             "For LAN access, enter the token from <code>APP/.toolframe/management.token</code>.</p>"
         )
+
+    @app.get("/_toolframe/v1/context", response_model=context.Context)
+    async def runtime_context(
+        request: Request, plugin: str | None = None, tool: str | None = None
+    ):
+        actor = await require(request, "status")
+        return await context.snapshot(host, actor, plugin=plugin, tool=tool)
 
     @app.get("/_toolframe/v1/status")
     async def status(request: Request):

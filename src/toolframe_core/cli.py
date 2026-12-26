@@ -94,6 +94,16 @@ def parser():
         help="Override the listen address for this run, e.g. 0.0.0.0 for LAN access",
     )
 
+    context = commands.add_parser(
+        "context", help="Inspect selected service and tool contracts"
+    )
+    _add_json_option(context)
+    context.add_argument("--plugin", help="Only this plugin and its tool targets")
+    context.add_argument("--tool", help="Only this exact MCP tool name")
+    context.add_argument(
+        "--schema", action="store_true", help="Print the JSON Schema offline"
+    )
+
     status = commands.add_parser("status")
     _add_json_option(status)
     status.add_argument("--check", action="store_true")
@@ -777,8 +787,21 @@ def run(arguments):
             )
         return _serve(config, listen_host=arguments.host)
 
+    if arguments.command == "context" and arguments.schema:
+        from .context import Context
+
+        _emit_json(Context.model_json_schema())
+        return 0
+
     base = _base_url(config)
-    token = management_token(config.home)
+    if arguments.command == "context":
+        path = config.home / ".toolframe/management.token"
+        if not path.is_file() or not (token := path.read_text().strip()):
+            raise PluginError(
+                "authentication_required", "An existing management token is required"
+            )
+    else:
+        token = management_token(config.home)
     if arguments.command == "open":
         print(f"{base}/_toolframe/session?token={urllib.parse.quote(token)}")
         return 0
@@ -789,6 +812,17 @@ def run(arguments):
         timeout=30,
         trust_env=False,
     ) as client:
+        if arguments.command == "context":
+            params = {
+                key: value
+                for key in ("plugin", "tool")
+                if (value := getattr(arguments, key)) is not None
+            }
+            _emit_json(
+                _response_json(client.get("/_toolframe/v1/context", params=params))
+            )
+            return 0
+
         if arguments.command == "export":
             payload = _response_json(client.get("/_toolframe/v1/composition"))
             if not isinstance(payload, dict) or not isinstance(

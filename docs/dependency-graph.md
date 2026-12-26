@@ -81,3 +81,41 @@ The probe uses a disposable application: seven template plugins, read-only
 snapshots, exact comparison with reviewed reload/disable plans, then a real
 disable/enable cycle. `--runtime-root PATH` supports an independent launcher
 cache for Intel/Rosetta verification.
+
+## Inspect service and tool contracts
+
+With Core running, inspect the management snapshot or filter by an exact name.
+
+```sh
+toolframe context --json
+toolframe context --plugin entry-register --json
+toolframe context --tool entry-register__list_entries --json
+toolframe context --schema > context.schema.json
+```
+
+`GET /_toolframe/v1/context` accepts the same `plugin` and `tool` query
+parameters. Both filters apply together. A tool filter includes its owning
+plugin, resolved supplier and target method. Unmatched filters give empty
+arrays. The CLI reads the existing management token. Only `--schema` works
+offline, printing the JSON Schema for this CLI version.
+
+In schema version 1, `principal` identifies the management actor kind and
+allowed scopes. Reading requires `system.plugins.read`. The snapshot includes
+no account or credential identifiers. It uses declarations already selected
+by Core and reads saved metadata without preparing plugins or recording
+operations.
+
+- `plugins` separates the admitted `active` artifact and generation from
+  the latest saved `candidate`. Check `state`, `healthy` and `blocked_by`
+  before acting. Each artifact identifies its distribution, version, hash
+  and wheel entry point when known. `local_path` is relative to the application
+  home for captured local directories beneath it and null otherwise.
+- `methods` describes selected service contracts. `directly_callable` checks
+  health, audience and the management principal's scopes at snapshot time.
+  Internal methods require a plugin dependency. Only `public_api` methods
+  also expose a public business route. Sensitive schema fields are omitted.
+- `tools` describes selected MCP declarations, including the owner, target
+  owner, combined resource and method scopes, read-only flag and wire schemas.
+  A missing binding has no target or read-only classification. `published`
+  checks the acknowledged catalog generation and provider health. An MCP key
+  has its own grants. Query the public MCP endpoint to check that key's view.
