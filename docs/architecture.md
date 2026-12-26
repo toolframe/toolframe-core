@@ -203,6 +203,14 @@ authorized callbacks. Missing optional targets are withdrawn along with their
 paired UI. The business worker and all nested calls for a dynamic resource or
 prompt run under a read-only root.
 
+URI templates require the provider's `mcp_resource_templates: true` health
+flag. Core checks for overlaps across the full configured catalog before
+filtering by availability or identity. It accepts only a concrete URI for a
+template callback, verifies the live method and resource grants, then binds
+that URI against the selected declaration. Only the decoded variables reach
+the read-only method. A resource identifier never selects a file or network
+destination.
+
 The llms provider serves explicitly declared package documents. It does not scan
 repositories for arbitrary Markdown. Withdrawal removes the owning plugin's
 entries. Core reserves management and health routes and owns HTTP/WebSocket

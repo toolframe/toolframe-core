@@ -196,6 +196,14 @@ class McpAccess:
                 "unsupported_resource", "The MCP provider does not support this catalog"
             )
 
+        if any(
+            item.resource.kind == "mcp.resource_template" for item in resources
+        ) and (health.get("mcp_resource_templates") is not True):
+            raise PluginError(
+                "unsupported_resource",
+                "The MCP provider does not support resource templates",
+            )
+
     def check_epoch(self, runtime, epoch):
         if (
             not epoch
@@ -255,6 +263,14 @@ class McpAccess:
         payload = params.get("params", {})
         if resource.kind == "mcp.resource" and payload != {}:
             raise PluginError("invalid_input", "Reading a resource takes no arguments")
+        if resource.kind == "mcp.resource_template":
+            from toolframe_sdk.mcp import bind_template
+
+            if not isinstance(payload, dict) or payload.keys() != {"uri"}:
+                raise PluginError("invalid_input", "Expected a concrete resource URI")
+            payload = bind_template(data["uri_template"], payload["uri"])
+            if payload is None:
+                raise PluginError("invalid_input", "Invalid resource URI")
         if resource.kind == "mcp.prompt":
             from toolframe_sdk.mcp import McpPromptData
 

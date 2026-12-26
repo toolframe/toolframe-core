@@ -7,7 +7,7 @@ from toolframe_sdk import OwnedResource, PluginDefinition, PluginError, digest
 PRESENTATION_KINDS = {
     "dashboard": ("dashboard.page",),
     "web": ("web.app",),
-    "mcp": ("mcp.tool", "mcp.resource", "mcp.prompt"),
+    "mcp": ("mcp.tool", "mcp.resource", "mcp.resource_template", "mcp.prompt"),
     "llms": ("llms.document",),
 }
 PRESENTATIONS = {
@@ -113,6 +113,7 @@ class Graph:
 
     def _bind_mcp(self):
         uris, tools, prompts = {}, {}, set()
+        templates = []
         for owned in self.resources():
             resource = owned.resource
             if resource.kind not in PRESENTATION_KINDS["mcp"]:
@@ -126,6 +127,8 @@ class Graph:
                     "mcp_assets", {}
                 ):
                     raise PluginError("missing_asset", "Missing packaged MCP resource")
+            elif resource.kind == "mcp.resource_template":
+                templates.append(data["uri_template"])
             elif resource.kind == "mcp.prompt":
                 if data["name"] in prompts:
                     raise PluginError("duplicate_prompt", "Duplicate MCP prompt name")
@@ -177,6 +180,13 @@ class Graph:
                 )
             self.mcp_targets[owned.key] = target
             self.mcp_scopes[owned.key] += spec.required_scopes
+        if templates:
+            from toolframe_sdk.mcp import check_template_conflicts
+
+            try:
+                check_template_conflicts(uris, templates)
+            except ValueError as error:
+                raise PluginError("duplicate_uri", str(error)) from None
         for uri, tool in tools.items():
             ui = uris[uri]
             self.mcp_pairs[tool] = ui

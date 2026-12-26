@@ -281,3 +281,146 @@ async def test_legacy_preflight_declines_extended_descriptors_before_worker_deco
         "runtime.activate",
     ]
     worker.close.assert_awaited_once_with(activated=True)
+
+
+def template_owner(uri="notes://item/{id}", **overrides):
+    result = candidate()
+    result["definition"]["resources"] = [
+        {
+            "kind": "mcp.resource_template",
+            "id": "entry",
+            "required_scopes": ["notes.ui"],
+            "data": {
+                "uri_template": uri,
+                "name": "entry",
+                "description": "One note",
+                "mime_type": "text/plain",
+                "service": "records",
+                "method": "list",
+                **overrides,
+            },
+        }
+    ]
+    return result
+
+
+def test_templates_check_target_capability_and_cross_plugin_conflicts():
+    item = template_owner()
+    target = item["definition"]["services"]["records"]["methods"]["list"]
+    target["read_only"] = False
+    with pytest.raises(PluginError, match="read-only"):
+        Graph({"notes": item}, {})
+    target.update(audience="internal", required_scopes=(), read_only=True)
+    with pytest.raises(PluginError, match="business"):
+        Graph({"notes": item}, {})
+
+    item = template_owner()
+    entries = Graph({"notes": item}, {}).resources()
+    with pytest.raises(PluginError, match="template"):
+        McpAccess.check_provider(entries, {"mcp_contract": 1})
+    McpAccess.check_provider(
+        entries, {"mcp_contract": 1, "mcp_resource_templates": True}
+    )
+    optional = template_owner(service="unbound")
+    optional["definition"]["requires"] = {
+        "link": {"service": "unbound", "optional": True}
+    }
+    assert not Graph({"notes": optional}, {}).mcp_available(
+        "notes/mcp.resource_template/entry", lambda _: True
+    )
+    for data in [
+        {
+            "uri_template": "notes://item/{other}",
+            "service": "records",
+            "method": "list",
+        },
+        {"uri": "notes://item/123", "path": "data.txt"},
+    ]:
+        other = template_owner()
+        definition = other["definition"]
+        definition.update(
+            id="other", authorization={"scopes": {"other.read": {"title": "Read"}}}
+        )
+        definition["services"]["records"]["methods"]["list"]["required_scopes"] = [
+            "other.read"
+        ]
+        (resource,) = definition["resources"]
+        resource["required_scopes"] = []
+        resource["data"] = {
+            "name": "other",
+            "description": "Notes",
+            "mime_type": "text/plain",
+            **data,
+        }
+        if "path" in data:
+            resource["kind"] = "mcp.resource"
+            other["mcp_assets"] = {"entry": "data"}
+        with pytest.raises(PluginError, match="overlap"):
+            Graph({"notes": item, "other": other}, {})
+
+
+async def test_core_rebinds_template_after_live_authorization():
+    provider = SimpleNamespace(name="gateway", epoch="e")
+    selected = Graph(
+        {"gateway": graph().candidates["gateway"], "notes": template_owner()}, {}
+    )
+    root = SimpleNamespace(read_only=False)
+    host = SimpleNamespace(
+        graph=selected,
+        epoch="e",
+        runtimes={"gateway": provider, "notes": SimpleNamespace(generation="g")},
+        access=SimpleNamespace(catalog=dict),
+        healthy_runtime=lambda _: True,
+        composition=SimpleNamespace(
+            application=SimpleNamespace(id="app"),
+            mcp_access=SimpleNamespace(mode="protected", auth_provider="keys"),
+        ),
+        invoke=AsyncMock(return_value="text"),
+        begin_root=lambda *a, **kw: root,
+        end_root=AsyncMock(),
+    )
+    access = McpAccess(host)
+    access.published = {item.key: item for item in selected.resources({"notes": "g"})}
+    access.requests["ref"] = McpRequest(provider, "protected", "keys", "reader")
+    key = "notes/mcp.resource_template/entry"
+    request = {
+        "epoch": "e",
+        "access_context": "ref",
+        "key": key,
+        "method": "list",
+        "params": {"uri": "notes://item/%E7%AD%86%201"},
+    }
+
+    def grant(*scopes):
+        principal = Principal(kind="mcp_key", credential_id="reader", scopes=scopes)
+        access.auth = AsyncMock(return_value={"principal": principal.model_dump()})
+
+    for scopes in [("notes.read",), ("notes.ui",)]:
+        grant(*scopes)
+        assert not (await access.presentation(provider, "ref"))["resources"]
+        with pytest.raises(PluginError):
+            await access.call(provider, request)
+    grant("notes.read", "notes.ui")
+    assert (await access.presentation(provider, "ref"))["resources"] == [key]
+    for payload in [
+        {},
+        {"id": "raw"},
+        {"uri": "notes://item/x", "id": "forged"},
+        {"uri": "notes://other/x"},
+        {"uri": "notes://item/%2f"},
+        {"uri": None},
+        [],
+    ]:
+        with pytest.raises(PluginError):
+            await access.call(provider, request | {"params": payload})
+    host.invoke.assert_not_called()
+    assert await access.call(provider, request) == "text"
+    host.invoke.assert_awaited_once_with(
+        root, "notes", "records", "list", {"id": "筆 1"}
+    )
+    assert root.read_only
+    host.healthy_runtime = lambda name: name != "notes"
+    assert not (await access.presentation(provider, "ref"))["resources"]
+    with pytest.raises(PluginError):
+        await access.call(provider, request)
+    assert host.invoke.await_count == 1
