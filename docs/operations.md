@@ -213,6 +213,10 @@ A failed digest waits for another edit. For project-specific generated files,
 add relative patterns to `.toolframeignore`. Core already excludes `build/`,
 `dist/`, `node_modules/` and its private runtime directories.
 
+On Ctrl+C, Core stops polling and cancels in-flight watch preparation, including
+its build subprocesses. A replacement that has reached disposal finishes through
+the normal lifecycle before shutdown.
+
 If preparation or validation fails, fix the reported input and save again.
 The previous healthy generation keeps serving. If existing data needs a schema
 change, review `toolframe --home ./my-app migrate plan notes --json`. Watch

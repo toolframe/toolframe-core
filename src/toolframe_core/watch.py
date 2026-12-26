@@ -35,6 +35,7 @@ class SourceWatch:
         self._unreadable = set()
         self.output = WatchOutput(host)
         self.current = None
+        self._preparation = None
 
     def configure(self, plugin_id, all_plugins, *, events=None):
         self.plugin_id = plugin_id
@@ -118,6 +119,25 @@ class SourceWatch:
         if self.current and self.current.operation["id"] == identifier:
             return self.current
         return None
+
+    async def prepare(self, preparation):
+        # Cancel only isolated work. The journal and any live cutover continue
+        # through the host's normal cancellation and recovery boundaries.
+        self._preparation = asyncio.create_task(preparation)
+        try:
+            return await self._preparation
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            raise PluginError("cancelled", "Watch preparation cancelled") from None
+        finally:
+            self._preparation = None
+
+    def stop(self):
+        if self.current:
+            self.host.cancellations.add(self.current.operation["id"])
+        if self._preparation:
+            self._preparation.cancel()
 
     async def _rebuild(self, name, root, current):
         host = self.host

@@ -12,7 +12,6 @@ import os
 import platform
 import re
 import shutil
-import signal
 import sys
 import tempfile
 import tomllib
@@ -40,7 +39,7 @@ from toolframe_sdk.tracing import tracing_requested
 from . import __version__ as CORE_VERSION
 from .config import atomic_write
 from .plugin_settings import effective_config
-from .process import WorkerProcess, child_environment
+from .process import WorkerProcess, child_environment, stop_group
 
 IGNORED = {
     ".git",
@@ -83,16 +82,10 @@ async def command(*arguments, cwd=None, timeout=300):
         async with asyncio.timeout(timeout):
             result = await consume()
     except BaseException:
-        if process.returncode is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                await asyncio.wait_for(process.wait(), 3)
-            except TimeoutError:
-                os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+        # The leader can exit while a compiler or asset tool still owns the
+        # process group, even after it closes its inherited output pipe.
+        await stop_group(process.pid)
+        await process.wait()
         raise
     output = tail.decode(errors="replace")
     if result:
@@ -562,7 +555,7 @@ class Packages:
         with cache_lock(self.root):
             return await self._capture(source, authoring=authoring, watch=watch)
 
-    async def _capture(self, source, *, authoring, watch):
+    async def _capture(self, source, *, authoring, watch=None):
         if authoring and (
             source.startswith("git+")
             or (

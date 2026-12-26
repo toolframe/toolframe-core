@@ -383,6 +383,7 @@ class Host:
             return
         self.closing = True
         self.changed.set()
+        self.watch.stop()
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
@@ -603,8 +604,13 @@ class Host:
         ):
             retained = None
         build = self.watch.operation(operation)
-        candidate = await self.packages.prepare(
+        if build:
+            self.check_cancel(operation)
+        preparation = self.packages.prepare(
             name, request.source, request.config, retained=retained, watch=build
+        )
+        candidate = (
+            await self.watch.prepare(preparation) if build else await preparation
         )
         if build:
             build.candidate = candidate["id"]
