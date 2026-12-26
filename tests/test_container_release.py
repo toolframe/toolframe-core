@@ -10,7 +10,9 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 SPEC = importlib.util.spec_from_file_location(
     "prepare_container",
     Path(__file__).resolve().parents[1] / "scripts/prepare-container.py",
@@ -127,6 +129,57 @@ def test_missing_candidate_wheel_does_not_fall_back_to_pypi(tmp_path):
     with pytest.raises(ValueError, match="Missing matching Core wheel"):
         prepare.stage(tmp_path, output, "0.6.3", "arm64", wheel_dir)
     assert not output.exists()
+
+
+def test_container_publication_is_opt_in_for_manual_runs_and_callers():
+    def workflow(filename):
+        return yaml.load((WORKFLOWS / filename).read_text(), Loader=yaml.BaseLoader)
+
+    container = workflow("container.yml")
+    for trigger in ("workflow_dispatch", "workflow_call"):
+        publish = container["on"][trigger]["inputs"]["publish"]
+        assert publish["type"] == "boolean"
+        assert publish["default"] == "false"
+
+    ci = workflow("ci.yml")["jobs"]["containers"]
+    release = workflow("publish.yml")["jobs"]["publish-containers"]
+    assert ci["uses"] == release["uses"] == "./.github/workflows/container.yml"
+    assert ci["with"].get("publish", "false") == "false"
+    assert release["with"]["publish"] == "true"
+    assert release["with"]["release_artifacts"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("selection", "publish", "cancelled", "build_result", "expected"),
+    [
+        ("skipped", True, False, "success", True),  # Release caller
+        ("success", True, False, "success", True),  # Manual publication
+        ("skipped", False, False, "success", False),  # Ordinary CI
+        ("success", False, False, "success", False),  # Manual default
+        ("skipped", True, True, "success", False),
+        ("skipped", True, False, "failure", False),
+        ("skipped", True, False, "cancelled", False),
+        ("skipped", True, False, "skipped", False),
+    ],
+)
+def test_multi_platform_tags_require_successful_builds(
+    selection, publish, cancelled, build_result, expected
+):
+    jobs = yaml.safe_load((WORKFLOWS / "container.yml").read_text())["jobs"]
+    job = jobs["publish"]
+    assert job["needs"] == "build"
+    condition = job["if"].removeprefix("${{").removesuffix("}}")
+    terms = [term.strip() for term in condition.split("&&")]
+    # Without a status check, GitHub also requires the standalone selection to succeed.
+    if "!cancelled()" not in terms:
+        terms.append("success()")
+    checks = {
+        "success()": not cancelled and selection == build_result == "success",
+        "!cancelled()": not cancelled,
+        "inputs.publish": publish,
+        "needs.build.result == 'success'": build_result == "success",
+    }
+    assert all(checks[term] for term in terms) is expected
 
 
 @pytest.mark.parametrize(
