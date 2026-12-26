@@ -91,6 +91,10 @@ def dependency_snapshot(
                     "target": target,
                     "kind": "optional" if requirement.optional else "required",
                     "label": f"{requirement.service} v{requirement.version}",
+                    "service": requirement.service,
+                    "version": requirement.version,
+                    # Only expose a configured binding to a known plugin.
+                    "explicit_binding": explicit if explicit in definitions else None,
                     "alias": alias,
                     "state": state,
                 }
@@ -196,7 +200,7 @@ def dependency_snapshot(
     }
 
 
-def diagnose_plugins(snapshot, plugins):
+def diagnose_plugins(snapshot, plugins, *, forward_repair=None):
     """Explain observed conditions without preparing candidates or changing readiness."""
     nodes = {node["id"]: node for node in snapshot["nodes"]}
     diagnoses = []
@@ -204,16 +208,24 @@ def diagnose_plugins(snapshot, plugins):
         if edge["state"] != "missing" or edge["kind"] not in ("required", "optional"):
             continue
         name, service = edge["source"], edge["label"]
-        target_state = nodes.get(edge["target"], {}).get("state", "unknown")
+        target = nodes.get(edge["target"], {})
+        target_state = target.get("state", "unknown")
+        provider = target.get("id") if target.get("kind") != "unresolved" else None
         required = edge["kind"] == "required"
         summary = f"{name} cannot resolve its {edge['kind']} service {service}."
+        resolution = "missing"
         action = f"Check the provider and binding for {service}."
-        if target_state == "disabled":
-            summary += f" Provider {edge['target']} is disabled."
-            action = f"Review the configuration and enablement of {edge['target']}."
+        if target_state in {"disabled", "stopped", "removed"}:
+            resolution = target_state
+            summary += f" Provider {provider} is {target_state}."
+            if target_state == "removed":
+                action = f"Review the binding for {name}/{edge['alias']} or reinstall {provider}."
+            else:
+                action = f"Review the configuration and enablement of {provider}."
         elif target_state == "ambiguous":
+            resolution = "ambiguous"
             summary += " Several providers match."
-            action = f"Review the binding for {name}/{edge['alias']}."
+            action = f"Choose an explicit provider binding for {name}/{edge['alias']}."
         diagnoses.append(
             {
                 "code": "missing_required_service"
@@ -224,9 +236,15 @@ def diagnose_plugins(snapshot, plugins):
                 "next_step": action,
                 "evidence": {
                     "service": service,
+                    "service_id": edge["service"],
+                    "version": edge["version"],
                     "alias": edge["alias"],
+                    "requirement": edge["kind"],
+                    "explicit_binding": edge["explicit_binding"],
                     "target": edge["target"],
+                    "target_plugin_id": provider,
                     "target_state": target_state,
+                    "resolution": resolution,
                 },
             }
         )
@@ -241,6 +259,27 @@ def diagnose_plugins(snapshot, plugins):
                     "summary": f"The last health observation for {name} has expired.",
                     "next_step": "Refresh status and inspect the plugin logs if health stays stale.",
                     "evidence": {"observed_at": observed},
+                }
+            )
+    if forward_repair:
+        # The journal can contain an in-flight migration or a set of schema events.
+        events = forward_repair.get("schemas", [forward_repair])
+        owners = {
+            event["owner"]
+            for event in events
+            if isinstance(event, dict) and event.get("owner") in nodes
+        }
+        for owner in sorted(owners) or [None]:
+            diagnoses.append(
+                {
+                    "code": "forward_repair_required",
+                    "plugin_id": owner,
+                    "summary": "A pending schema change prevents readiness.",
+                    "next_step": (
+                        "Check the migration and forward_repair record. If the operation "
+                        "failed, recover the original store with its recorded provider."
+                    ),
+                    "evidence": {"repair_required": True},
                 }
             )
     return diagnoses

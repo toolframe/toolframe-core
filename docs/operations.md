@@ -313,3 +313,30 @@ affect the exit code:
 | 4 | Runtime or recovery failure |
 | 5 | Stale plan or conflict |
 | 130 | Cancellation |
+
+### Follow a diagnostic
+
+Run `toolframe status --explain` for readable guidance or use `--json`.
+The CLI adds optional `location` and `actions` fields to relevant
+`configuration_error`, `diagnoses[]` and operation errors. Existing
+`code`, `message`, `details`, `summary`, `evidence` and `next_step` fields
+retain their roles. Location may include an app-relative file, key, environment
+variable or plugin ID. Correct invalid input at its source.
+
+Each action has `purpose`, `argv`, `required_scopes` and `changes_state`.
+Pass the array directly to a process runner. The home path is one argument,
+including any spaces. Review the target and permissions before execution.
+Printing a diagnosis never executes a suggestion.
+
+| Action | Permission | Effect |
+| --- | --- | --- |
+| `status` | `system.plugins.read` | Reads configuration and dependency status |
+| `operation status ID` | `system.plugins.read` | Reads a recorded result and returns its exit code, including failures |
+| `plan` | `system.plugins.manage` | Prepares candidates and records a lifecycle plan |
+| `migrate plan ID` | `system.migrations.manage` | Records migration information for the plugin |
+
+For missing services, inspect the exact binding, version and provider state.
+For `stale_plan`, review a fresh preview. For `migration_required`, inspect
+the failed operation and review a migration plan before deciding whether to
+apply it. For `forward_repair_required`, the schema may already have changed.
+Inspect the recorded provider and store before attempting recovery.

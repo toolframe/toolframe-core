@@ -17,6 +17,7 @@ from toolframe_sdk import PluginError
 
 from . import __version__
 from .config import Application, ConfigFile, management_token
+from .diagnostic_actions import annotate_operation, annotate_status, explain, hints
 from .network import bind_host, client_host, http_url
 
 _SOURCE_PREFIXES = ("git+", "pypi:", "https://", "path:", "wheel:")
@@ -493,6 +494,10 @@ def _operation_exit_code(result, *, no_wait=False):
 
 def _explain_status(report):
     print("Application:", report.get("application", "unknown"))
+    if error := report.get("configuration_error"):
+        print(f"Configuration [{error['code']}]: {error['message']}")
+        for line in hints(error):
+            print(f"  {line}")
     diagnoses = report.get("diagnoses")
     if diagnoses is None:
         print("Plugin diagnoses are unavailable from this Core.")
@@ -501,9 +506,11 @@ def _explain_status(report):
     else:
         for diagnosis in diagnoses:
             print(
-                f"{diagnosis['plugin_id']} [{diagnosis['code']}]: {diagnosis['summary']}"
+                f"{diagnosis['plugin_id'] or 'Application'} [{diagnosis['code']}]: {diagnosis['summary']}"
             )
             print(f"  {diagnosis['next_step']}")
+            for line in hints(diagnosis):
+                print(f"  {line}")
 
 
 def _status_check(result, *, plugin=False):
@@ -794,9 +801,13 @@ def run(arguments):
         return 0
 
     base = _base_url(config)
-    if arguments.command == "context":
+    if (
+        arguments.command in {"context", "status"}
+        or getattr(arguments, "action", None) == "status"
+    ):
         path = config.home / ".toolframe/management.token"
-        if not path.is_file() or not (token := path.read_text().strip()):
+        token = path.read_text().strip() if path.is_file() else None
+        if arguments.command == "context" and not token:
             raise PluginError(
                 "authentication_required", "An existing management token is required"
             )
@@ -808,7 +819,7 @@ def run(arguments):
 
     with httpx.Client(
         base_url=base,
-        headers={"Authorization": f"Bearer {token}"},
+        headers={"Authorization": f"Bearer {token}"} if token else {},
         timeout=30,
         trust_env=False,
     ) as client:
@@ -846,6 +857,7 @@ def run(arguments):
             arguments.command == "plugin" and arguments.action == "status"
         ):
             result = _response_json(client.get("/_toolframe/v1/status"))
+            annotate_status(result, arguments.home)
             plugin_status = arguments.command == "plugin"
             if plugin_status and getattr(arguments, "id", None):
                 result = next(
@@ -882,7 +894,7 @@ def run(arguments):
                 _emit_json(result)
                 return 0
             result = _response_json(client.get(path))
-            _emit_json(result)
+            _emit_operation(result, arguments)
             if (
                 isinstance(result, dict)
                 and result.get("status") in _PENDING_OPERATION_STATES
@@ -915,8 +927,16 @@ def run(arguments):
         no_wait = getattr(arguments, "no_wait", False)
         if not no_wait:
             result = _wait_for_operation(client, result)
-        _emit_json(result)
+        _emit_operation(result, arguments)
         return _operation_exit_code(result, no_wait=no_wait)
+
+
+def _emit_operation(result, arguments):
+    annotate_operation(result, arguments.home)
+    _emit_json(result)
+    if not getattr(arguments, "json", False) and isinstance(result, dict):
+        for line in hints(result.get("error") or {}):
+            print(line, file=sys.stderr)
 
 
 def main(argv=None):
@@ -926,6 +946,7 @@ def main(argv=None):
         return run(arguments)
     except (PluginError, httpx.HTTPError, OSError, ValueError) as error:
         value = _failure_payload(error)
+        explain(value, arguments.home)
         print(json.dumps({"error": value}, ensure_ascii=False), file=sys.stderr)
         return _exit_code(_error_code(error))
 
