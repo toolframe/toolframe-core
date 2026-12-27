@@ -223,6 +223,13 @@ reach the expected healthy worker count and clear pending operations within
 120 seconds. A terminal startup failure ends verification immediately, even when
 the management endpoint still responds.
 
+Core 0.8.0 can report all seven workers healthy just before an early worker's
+health expires. Before the first write, the probe checks that every observation
+has at least one 10-second check interval left in its 30-second lifetime. It
+waits for normal health updates within the same startup deadline. It writes one
+row, verifies the original SDK and environment, then disables Entry Register.
+The upgraded application must return that row exactly once.
+
 Only the upgrade probe makes the historical SDK available alongside the
 candidate SDK. After enabling, reloading and applying, it checks that the live
 Entry Register backend retains its environment ID, installed SDK
