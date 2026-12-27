@@ -81,11 +81,17 @@ def python_reports(directory, selection, packages):
     }
     deferred = "tests/test_core_state.py::test_journal_contract_and_restart[postgresql]"
     nodes = {
-        "mcp": "tests/test_mcp_auth.py::test_login",
-        "host": "tests/test_auth.py::test_login",
-        "distribution": deferred,
+        "mcp": ["tests/test_mcp_auth.py::test_login"],
+        "host": ["tests/test_auth.py::test_login"],
+        "distribution": [
+            deferred,
+            "tests/test_core_state.py::test_journal_contract_and_restart[sqlite]",
+            "tests/test_process.py::test_integration",
+            "tests/test_storage_bindings.py::test_integration",
+            "tests/test_mixed_storage.py::test_integration",
+        ],
     }
-    for group, node in nodes.items():
+    for group, selected in nodes.items():
         path = inputs / f"python-group-{group}"
         files = (
             {
@@ -100,44 +106,47 @@ def python_reports(directory, selection, packages):
             {**shared, "checks": "python", "group": group, "artifacts": files},
         )
         write(path / "workspace.txt", group.encode())
-        phases = ["setup:passed", "call:passed", "teardown:passed"]
-        if node == deferred:
-            phases = ["setup:skipped", "teardown:passed"]
+        phases = {
+            node: ["setup:skipped", "teardown:passed"]
+            if node == deferred
+            else ["setup:passed", "call:passed", "teardown:passed"]
+            for node in selected
+        }
         write(
             path / "nodes.json",
             {
                 "group": group,
                 "exitstatus": 0,
                 "collection_errors": [],
-                "collected": list(nodes.values()),
-                "executed": [node],
-                "phases": {node: phases},
+                "collected": list(itertools.chain.from_iterable(nodes.values())),
+                "executed": selected,
+                "phases": phases,
             },
         )
         xml = ET.Element("testsuites")
         suite = ET.SubElement(
             xml,
             "testsuite",
-            tests="1",
+            tests=str(len(selected)),
             errors="0",
             failures="0",
-            skipped=str(int(node == deferred)),
+            skipped="0",
             time="2.500",
         )
-        case = ET.SubElement(suite, "testcase", name=node.split("::")[1])
-        ET.SubElement(
-            ET.SubElement(case, "properties"), "property", name="nodeid", value=node
-        )
-        if node == deferred:
+        for node in selected:
+            case = ET.SubElement(suite, "testcase", name=node.split("::")[1])
+            ET.SubElement(
+                ET.SubElement(case, "properties"), "property", name="nodeid", value=node
+            )
+        if deferred in selected:
             write(
                 directory / "postgres-validation/validation.json",
                 {**shared, "checks": "postgres"},
             )
-            suite.set("skipped", "0")
             write(directory / "postgres-validation/pytest.xml", ET.tostring(xml))
             suite.set("skipped", "1")
             ET.SubElement(
-                case,
+                suite[selected.index(deferred)],
                 "skipped",
                 type="pytest.skip",
                 message="Set TOOLFRAME_CORE_TEST_ADMIN_DSN for PostgreSQL integration",
@@ -397,14 +406,18 @@ def test_python_summary_preserves_each_exact_case_and_combines_suite_totals(bund
     summary = artifacts.read_json(root / "validation.json")
     xml = ET.parse(root / "pytest.xml").getroot()
     assert xml.attrib == {
-        "tests": "3",
+        "tests": "7",
         "skipped": "1",
         "failures": "0",
         "errors": "0",
         "time": "7.500",
     }
-    assert summary["tests"] == 3
+    assert summary["tests"] == 7
     assert len(summary["skipped"]) == 1
+    postgres = ET.parse(bundle / "postgres-validation/pytest.xml")
+    assert summary["postgres_nodes"] == sorted(
+        artifacts.junit_nodeid(case) for case in postgres.findall(".//testcase")
+    )
     assert set(summary["groups"]) == set(artifacts.GROUPS)
     for suite, group in zip(xml, artifacts.GROUPS, strict=True):
         raw = root / f"python-group-{group}"
@@ -536,6 +549,91 @@ def test_seal_and_verify_recompute_python_evidence_even_with_updated_hashes(
     write(path, {**artifacts.read_json(path), "files": artifacts.inventory(bundle)})
     with pytest.raises((ValueError, OSError)):
         artifacts.verify(bundle, IDENTITY)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing-nondeferred",
+        "deferred-only",
+        "extra",
+        "duplicate",
+        "replacement",
+        "tests",
+        "failures",
+        "errors",
+        "skipped",
+        "missing-total",
+        "extra-suite",
+        "root-total",
+        "nested-case",
+        "failure",
+        "error",
+        "skip",
+    ],
+)
+def test_postgres_report_requires_the_entire_selection_and_correct_totals(
+    bundle, tmp_path, change
+):
+    path = bundle / "postgres-validation/pytest.xml"
+    xml = ET.parse(path)
+    suite = xml.getroot()[0]
+    if change == "missing-nondeferred":
+        suite.remove(suite[2])
+    elif change == "deferred-only":
+        del suite[1:]
+    elif change == "duplicate":
+        suite.append(suite[2])
+    elif change in ("extra", "replacement"):
+        if change == "extra":
+            suite.append(ET.fromstring(ET.tostring(suite[2])))
+        suite[-1].find(".//property").set("value", "tests/test_process.py::test_other")
+    elif change == "extra-suite":
+        ET.SubElement(xml.getroot(), "testsuite", tests="0")
+    elif change == "root-total":
+        xml.getroot().set("tests", "0")
+    elif change == "nested-case":
+        ET.SubElement(suite[0], "testcase", name="unexpected")
+    elif change in ("failure", "error", "skip"):
+        ET.SubElement(suite[2], "skipped" if change == "skip" else change)
+    suite.set("tests", str(len(suite)))
+    if change in ("tests", "failures", "errors", "skipped"):
+        suite.set(change, "1")
+    elif change == "missing-total":
+        del suite.attrib["errors"]
+    xml.write(path)
+
+    # Rehash the corrupt report so verification must check its contents too.
+    manifest = bundle / artifacts.MANIFEST
+    write(
+        manifest,
+        {**artifacts.read_json(manifest), "files": artifacts.inventory(bundle)},
+    )
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        artifacts.verify(bundle, IDENTITY)
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        artifacts.reuse(
+            GitHubFixture(bundle),
+            "main",
+            tmp_path / "main",
+            MAIN_SOURCE,
+            IDENTITY,
+            bundle / "dependency-selection",
+        )
+    assert not (tmp_path / "main").exists()
+
+
+def test_python_skips_must_be_in_the_postgres_selection(bundle, tmp_path, monkeypatch):
+    monkeypatch.setattr(artifacts, "POSTGRES_TEST_FILES", ("tests/test_process.py",))
+    with pytest.raises(ValueError, match="outside the PostgreSQL selection"):
+        artifacts.merge_python(
+            tmp_path / "inputs",
+            tmp_path / "merged",
+            IDENTITY["version"],
+            PR_SOURCE["commit"],
+        )
 
 
 def test_new_pypi_release_prevents_main_reuse(bundle, tmp_path):

@@ -47,6 +47,9 @@ must be disjoint and cover every collected ID exactly once. A missing group,
 failed test or unexpected skip prevents sealing. Each allowed skip must match
 its recorded PostgreSQL reason and appear as a pass in the PostgreSQL report.
 All selected PostgreSQL tests must pass.
+Sealing and verification derive the expected node IDs from the Python groups'
+shared collection and the four files selected by the PostgreSQL job. The report
+must include each ID exactly once and its totals must match the test results.
 
 `python-validation/pytest.xml` combines the group reports. The bundle also
 retains the group inputs to this summary so verification can recompute it

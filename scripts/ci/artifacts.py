@@ -39,6 +39,12 @@ TARGETS = {
 }
 MAX_BYTES = 512 * 1024 * 1024
 PYTHON_REPORTS = ("validation.json", "nodes.json", "pytest.xml", "workspace.txt")
+POSTGRES_TEST_FILES = (
+    "tests/test_core_state.py",
+    "tests/test_process.py",
+    "tests/test_storage_bindings.py",
+    "tests/test_mixed_storage.py",
+)
 
 
 def read_json(path):
@@ -110,9 +116,15 @@ def check_postgres_report(path, required=None):
     if not path.is_file():
         raise ValueError("Missing PostgreSQL integration test report")
     try:
-        cases = ElementTree.parse(path).findall(".//testcase")
+        root = ElementTree.parse(path).getroot()
     except ElementTree.ParseError as error:
         raise ValueError("Invalid PostgreSQL integration test report") from error
+    if root.tag != "testsuites" or len(root) != 1 or root[0].tag != "testsuite":
+        raise ValueError("Expected one PostgreSQL pytest suite")
+    suite = root[0]
+    cases = suite.findall("testcase")
+    if suite.find(".//testsuite") is not None or suite.findall(".//testcase") != cases:
+        raise ValueError("Unexpected nested PostgreSQL test results")
     if not cases:
         raise ValueError("PostgreSQL integration did not run any tests")
     for outcome in ("skipped", "failure", "error"):
@@ -125,10 +137,20 @@ def check_postgres_report(path, required=None):
             raise ValueError(
                 f"PostgreSQL integration reported {outcome}: {', '.join(names)}"
             )
+    totals = {"tests": str(len(cases)), "failures": "0", "errors": "0", "skipped": "0"}
+    if any(
+        suite.get(key) != value or root.get(key, value) != value
+        for key, value in totals.items()
+    ):
+        raise ValueError("Invalid PostgreSQL JUnit totals")
     if required is not None:
         executed = unique_nodes([junit_nodeid(case) for case in cases], "PostgreSQL")
-        if missing := set(required) - executed:
-            raise ValueError(f"PostgreSQL integration did not cover: {sorted(missing)}")
+        expected = set(required)
+        if executed != expected:
+            raise ValueError(
+                f"PostgreSQL test selection differs: missing {sorted(expected - executed)}, "
+                f"unexpected {sorted(executed - expected)}"
+            )
 
 
 def selection_hash(directory):
@@ -199,6 +221,13 @@ def python_summary(directory, candidate, version):
         }
     if covered != collection:
         raise ValueError("Python execution does not cover full collection")
+    postgres_nodes = {
+        node for node in collection if node.partition("::")[0] in POSTGRES_TEST_FILES
+    }
+    if missing := skipped - postgres_nodes:
+        raise ValueError(
+            f"Skipped tests outside the PostgreSQL selection: {sorted(missing)}"
+        )
     seconds = sum(item["seconds"] for item in groups.values())
     junit.attrib.update(
         tests=str(len(covered)),
@@ -216,6 +245,7 @@ def python_summary(directory, candidate, version):
         "groups": groups,
         "tests": len(covered),
         "skipped": sorted(skipped),
+        "postgres_nodes": sorted(postgres_nodes),
     }
     return summary, ElementTree.tostring(junit, encoding="utf-8", xml_declaration=True)
 
@@ -301,7 +331,7 @@ def check_layout(directory, version, build_source):
     ):
         raise ValueError("Python summary or JUnit differs from group evidence")
     check_postgres_report(
-        directory / "postgres-validation/pytest.xml", summary["skipped"]
+        directory / "postgres-validation/pytest.xml", summary["postgres_nodes"]
     )
     for target, platform_tag in TARGETS.items():
         release = directory / f"launcher-release-{target}"
