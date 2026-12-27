@@ -645,18 +645,21 @@ async def test_finished_call_cannot_reuse_its_path_inside_an_admitted_root(
     result = await operate(host, "add", source=str(source), enable=True)
     assert result["status"] == "succeeded", result
     root = host.begin_root("alpha")
+    worker = host.runtimes["alpha"]
+    late_call = {"root_id": root.id, "chain": ["alpha"], "alias": "late"}
     try:
         await host.invoke(root, "alpha", "alpha.service", "echo", {})
         # The worker and root are still live, but this invocation has returned.
         with pytest.raises(PluginError) as caught:
-            await host.worker_call(
-                host.runtimes["alpha"],
-                "service.call",
-                {"root_id": root.id, "chain": ["alpha"], "alias": "late"},
-            )
+            await host.worker_call(worker, "service.call", late_call)
         assert caught.value.code == "stale_generation"
     finally:
         await host.end_root(root)
+
+    # Once cleanup removes the root, even the original worker has no authority.
+    with pytest.raises(PluginError) as caught:
+        await host.worker_call(worker, "service.call", late_call)
+    assert caught.value.code == "root_required"
 
 
 async def test_resume_barrier_never_admits_a_partial_cohort(host):
