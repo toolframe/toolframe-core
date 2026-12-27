@@ -8,7 +8,9 @@ import shutil
 import sys
 import venv
 from pathlib import Path
+from unittest.mock import Mock
 
+import httpx
 import pytest
 
 scripts = Path(__file__).resolve().parents[1] / "scripts"
@@ -18,6 +20,101 @@ spec = importlib.util.spec_from_file_location(
 )
 verifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verifier)
+
+
+def startup_snapshot(state, healthy, *, code=None):
+    return {
+        "application": "ready",
+        "plugins": [{"healthy": i < healthy} for i in range(7)],
+        "operations": [
+            {
+                "kind": "apply",
+                "request": {"startup": True},
+                "status": state,
+                "phase": "private-phase",
+                "error": {"code": code, "message": "private-message"},
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("state", "code", "visible"),
+    [
+        ("failed", "package_command_failed", "package_command_failed"),
+        ("failed_recovered", "health_failed", "health_failed"),
+        ("cancelled", "private-code", "unknown"),
+    ],
+)
+def test_terminal_startup_failure_is_immediate_and_sanitized(
+    monkeypatch, state, code, visible
+):
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 120]
+    monkeypatch.setattr(verifier, "time", clock)
+    get = Mock(return_value=startup_snapshot(state, 7, code=code))
+    with pytest.raises(RuntimeError) as failure:
+        verifier.wait_for_startup(Mock(poll=lambda: None), "previous", 7, get)
+    assert state in str(failure.value)
+    assert f"code={visible}" in str(failure.value)
+    assert "private" not in str(failure.value)
+    get.assert_called_once_with("status")
+    clock.sleep.assert_not_called()
+
+
+def test_upgrade_waits_for_healthy_workers_and_all_pending_operations(monkeypatch):
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 1, 2, 3, 4, 5, 120]
+    monkeypatch.setattr(verifier, "time", clock)
+    unrelated = startup_snapshot("succeeded", 6)
+    unrelated["operations"][0]["request"] = {}
+    pending = startup_snapshot("succeeded", 6)
+    pending["operations"].append({"kind": "reload", "status": "queued"})
+    ready = startup_snapshot("succeeded", 6)
+    ready["application"] = "not_ready"  # Entry Register is still disabled.
+    ready["operations"].extend(startup_snapshot("failed", 0)["operations"])
+    get = Mock(
+        side_effect=[
+            httpx.ConnectError("private-error"),
+            unrelated,
+            startup_snapshot("running", 6),
+            startup_snapshot("succeeded", 5),
+            pending,
+            ready,
+        ]
+    )
+    assert (
+        verifier.wait_for_startup(Mock(poll=lambda: None), "upgraded", 6, get) is ready
+    )
+
+
+def test_startup_fails_if_core_exits_before_status_is_available():
+    get = Mock()
+    with pytest.raises(RuntimeError, match="previous Core exited during startup"):
+        verifier.wait_for_startup(Mock(poll=lambda: 1), "previous", 7, get)
+    get.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("response", "progress"),
+    [
+        (startup_snapshot("running", 0), "healthy=0/7, pending=1"),
+        (startup_snapshot("succeeded", 6), "healthy=6/7, pending=0"),
+        (httpx.ReadTimeout("private-response"), "status unavailable"),
+    ],
+)
+def test_startup_timeout_uses_one_deadline_and_only_safe_progress(
+    monkeypatch, response, progress
+):
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 119.9, 120]
+    monkeypatch.setattr(verifier, "time", clock)
+    get = Mock(side_effect=[response, response])
+    with pytest.raises(TimeoutError) as failure:
+        verifier.wait_for_startup(Mock(poll=lambda: None), "previous", 7, get)
+    assert progress in str(failure.value)
+    assert "private" not in str(failure.value)
+    assert get.call_count == 2
 
 
 @pytest.mark.parametrize(

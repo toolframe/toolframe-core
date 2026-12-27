@@ -117,6 +117,59 @@ def entry_register_candidate(home):
     ]["current_candidate"]
 
 
+def wait_for_startup(process, label, count, get):
+    deadline = time.monotonic() + 120
+    progress = "status unavailable"
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"{label} Core exited during startup")
+        try:
+            status = get("status")
+        except httpx.HTTPError:
+            progress = "status unavailable"
+        else:
+            operations = status["operations"]
+            # The journal is newest first and survives the executable upgrade.
+            startup = next(
+                (
+                    op
+                    for op in operations
+                    if op["kind"] == "apply" and op["request"].get("startup")
+                ),
+                {},
+            )
+            healthy = sum(bool(row["healthy"]) for row in status["plugins"])
+            pending = sum(op["status"] in ("queued", "running") for op in operations)
+            phase = startup.get("phase")
+            if phase not in (
+                "capture_validate",
+                "preflight",
+                "prepare_resources",
+                "activating",
+                "publishing",
+                "complete",
+            ):
+                phase = "unknown"
+            progress = f"phase={phase}, healthy={healthy}/{count}, pending={pending}"
+            state = startup.get("status")
+            if state in ("failed", "failed_recovered", "cancelled"):
+                # The management endpoint stays live after a failed apply.
+                # Error text and details can include credentials or command output.
+                code = (startup.get("error") or {}).get("code")
+                if code not in (
+                    "package_command_failed",
+                    "operation_failed",
+                    "health_failed",
+                    "activation_failed",
+                ):
+                    code = "unknown"
+                raise RuntimeError(f"{label} startup {state} (code={code}, {progress})")
+            if state == "succeeded" and healthy == count and not pending:
+                return status
+        time.sleep(0.2)
+    raise TimeoutError(f"{label} startup timed out ({progress})")
+
+
 @managed_verification
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -273,22 +326,8 @@ def main():
             stderr=subprocess.STDOUT,
         )
         try:
-            deadline = time.monotonic() + 120
-            while time.monotonic() < deadline:
-                assert process.poll() is None, f"Core exited: {log.name}"
-                try:
-                    status = get("status")
-                    if sum(
-                        bool(row["healthy"]) for row in status["plugins"]
-                    ) == count and not any(
-                        op["status"] in {"queued", "running"}
-                        for op in status["operations"]
-                    ):
-                        return process, log, status
-                except httpx.HTTPError:
-                    pass
-                time.sleep(0.2)
-            raise TimeoutError(f"Startup: {log.name}")
+            status = wait_for_startup(process, label, count, get)
+            return process, log, status
         except BaseException:
             stop(process, log)
             raise
