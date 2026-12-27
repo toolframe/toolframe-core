@@ -164,6 +164,39 @@ class VerificationWorkspaceTests(unittest.TestCase):
         self.assertTrue(self.created[-1].exists())
         self.assertEqual(json.loads(self.evidence.read_text()), {"old": True})
 
+    def test_new_report_survives_filesystem_clock_rounding(self):
+        # A filesystem can round a new file's mtime below the wall-clock start.
+        with patch.object(workspace.time, "time", return_value=time.time() + 60):
+            self.check()
+        summary = json.loads(self.summaries()[0].read_text())
+        self.assertLess(self.evidence.stat().st_mtime, summary["started"])
+        self.assertTrue(summary["report_written"])
+        self.assertFalse(self.created[-1].exists())
+
+    def test_unchanged_future_dated_report_keeps_scratch(self):
+        workspace.write(self.evidence, {"old": True})
+        future = time.time() + 60
+        os.utime(self.evidence, (future, future))
+        self.check(report=False)
+        self.assertFalse(json.loads(self.summaries()[0].read_text())["report_written"])
+        self.assertTrue(self.created[-1].exists())
+
+    def test_replaced_report_with_identical_mtime_allows_cleanup(self):
+        workspace.write(self.evidence, {"passed": True})
+        os.utime(self.evidence, (1, 1))
+
+        @workspace.managed_verification
+        def run():
+            self.created.append(
+                workspace.create_workspace("check-", evidence=self.evidence)
+            )
+            workspace.write(self.evidence, {"passed": True})
+            os.utime(self.evidence, (1, 1))
+
+        run()
+        self.assertTrue(json.loads(self.evidence.read_text())["passed"])
+        self.assertFalse(self.created[-1].exists())
+
     def test_unknown_and_symlinked_directories_are_preserved(self):
         parent = self.root / "build/verification"
         parent.mkdir(parents=True)

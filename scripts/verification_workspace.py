@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -176,6 +177,17 @@ def prune(prefix):
             continue
 
 
+def report_state(path):
+    """Identify the report independently of wall-clock and filesystem precision."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
 def create_workspace(prefix, *, evidence=None):
     session = _session.get()
     if session is None:
@@ -207,6 +219,7 @@ def create_workspace(prefix, *, evidence=None):
         "status": "running",
         "keep": os.environ.get("TOOLFRAME_KEEP_TEST_WORKSPACE") == "1",
         "evidence": str(evidence),
+        "initial_report": report_state(evidence),
     }
     write(path / MARKER, data)
     session.append((path, data))
@@ -218,8 +231,9 @@ def finish(path, data, succeeded, error, *, prune_after=True, finished_at=None):
     if owned(path) != data:
         raise ValueError("Verification workspace changed before cleanup")
     evidence = Path(data["evidence"])
-    # Existing reports are historical inputs until this invocation writes them.
-    saved = evidence.is_file() and evidence.stat().st_mtime >= data["started"]
+    # Filesystem timestamps can trail the current time even after a new write.
+    current = report_state(evidence)
+    saved = current is not None and current != data.get("initial_report", current)
     diagnostics = safe_path(evidence.parent / (evidence.name + ".logs") / path.name)
     diagnostics.mkdir(parents=True, exist_ok=True)
     logs = []
