@@ -131,11 +131,13 @@ def test_macos_gate_requires_execution_and_preserves_launcher_evidence(
             command[1]
         ]
 
+    def install(core, root, env):
+        assert env["UV_PYTHON"] == checks.PYTHON
+        return sys.executable
+
     monkeypatch.setattr(driver.validate, "prepare_inputs", prepare)
     monkeypatch.setattr(driver.validate, "capture", capture)
-    monkeypatch.setattr(
-        driver.validate, "install_validation_environment", lambda *a: sys.executable
-    )
+    monkeypatch.setattr(driver.validate, "install_validation_environment", install)
     if outcome == "passed":
         driver.main()
         checks.check_macos_report(json.loads(output.read_text()), **INPUTS)

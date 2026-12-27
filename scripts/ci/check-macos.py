@@ -26,7 +26,10 @@ def passed_nodeids(report):
 
 
 def run_checks(root, core, env):
-    python = validate.install_validation_environment(core, root, env)
+    # A fresh uv directory can otherwise download a newer Python for export alone.
+    python = validate.install_validation_environment(
+        core, root, {**env, "UV_PYTHON": validate.PYTHON}
+    )
     runtime = validate.capture(
         python,
         "-I",
