@@ -38,6 +38,82 @@ def startup_snapshot(state, healthy, *, code=None):
     }
 
 
+def previous_snapshot():
+    status = startup_snapshot("succeeded", 7)
+    for plugin in status["plugins"]:
+        plugin["runtime"] = {"observed": 1000.0}
+    return status
+
+
+def test_fresh_previous_group_needs_no_extra_status_read(monkeypatch):
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 0, 120]
+    clock.time.return_value = 1000
+    monkeypatch.setattr(verifier, "time", clock)
+    ready = previous_snapshot()
+    ready["plugins"][0]["runtime"]["observed"] = 980
+    get = Mock(return_value=ready)
+    assert (
+        verifier.wait_for_startup(Mock(poll=lambda: None), "previous", 7, get) is ready
+    )
+    get.assert_called_once_with("status", timeout=30)
+    clock.sleep.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "runtime",
+    [
+        {"observed": 979.999},
+        {"observed": 970.01},
+        {"observed": 1000.001},
+        {"observed": "private-value"},
+        {"observed": float("nan")},
+        {},
+        None,
+    ],
+    ids=[
+        "over-budget",
+        "near-expiry",
+        "future",
+        "string",
+        "nan",
+        "missing",
+        "no-runtime",
+    ],
+)
+def test_previous_startup_waits_for_the_whole_group_to_cover_a_probe_interval(
+    monkeypatch, runtime
+):
+    clock = Mock()
+    clock.monotonic.return_value = 0
+    clock.time.return_value = 1000
+    monkeypatch.setattr(verifier, "time", clock)
+    stale = previous_snapshot()
+    stale["plugins"][-1]["runtime"] = runtime
+    refreshed = previous_snapshot()
+    get = Mock(side_effect=[stale, refreshed])
+    assert (
+        verifier.wait_for_startup(Mock(poll=lambda: None), "previous", 7, get)
+        is refreshed
+    )
+    assert get.call_args_list == [call("status", timeout=30)] * 2
+    clock.sleep.assert_called_once_with(0.2)
+
+
+def test_previous_stale_observations_do_not_restart_the_startup_deadline(monkeypatch):
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 119.852, 119.99, 120]
+    clock.time.return_value = 1000
+    monkeypatch.setattr(verifier, "time", clock)
+    stale = previous_snapshot()
+    stale["plugins"][2]["runtime"]["observed"] = 971
+    get = Mock(return_value=stale)
+    with pytest.raises(TimeoutError, match="observations=stale"):
+        verifier.wait_for_startup(Mock(poll=lambda: None), "previous", 7, get)
+    get.assert_called_once_with("status", timeout=pytest.approx(0.148))
+    clock.sleep.assert_called_once_with(pytest.approx(0.01))
+
+
 @pytest.mark.parametrize(
     ("state", "code", "visible"),
     [
@@ -101,8 +177,9 @@ def test_startup_rejects_a_healthy_reply_at_or_after_the_deadline(
 ):
     clock = Mock()
     clock.monotonic.side_effect = [0, 119.852, returned_at, returned_at]
+    clock.time.return_value = 1000
     monkeypatch.setattr(verifier, "time", clock)
-    get = Mock(return_value=startup_snapshot("succeeded", 7))
+    get = Mock(return_value=previous_snapshot())
     with pytest.raises(TimeoutError, match="previous startup timed out"):
         verifier.wait_for_startup(Mock(poll=lambda: None), "previous", 7, get)
     get.assert_called_once_with("status", timeout=pytest.approx(0.148))
@@ -146,6 +223,102 @@ def test_startup_timeout_uses_one_deadline_and_only_safe_progress(
         call("status", timeout=pytest.approx(0.1)),
     ]
     assert clock.sleep.call_args_list == [call(0.2), call(pytest.approx(0.1))]
+
+
+def test_previous_entry_is_written_once_before_checking_the_installed_sdk(
+    monkeypatch, tmp_path
+):
+    events = Mock()
+    events.post.return_value = httpx.Response(200)
+    events.environment.return_value = {
+        "sdk_version": "0.4.1",
+        "sdk_wheel_sha256": "abc",
+    }
+    monkeypatch.setattr(verifier, "entry_register_candidate", events.candidate)
+    monkeypatch.setattr(verifier, "entry_register_environment", events.environment)
+    original = {"active_status": {"environment": "live"}}
+    with pytest.raises(ValueError, match="SDK from its host"):
+        verifier.save_previous_entry(events, tmp_path, original, ("0.4.1", "different"))
+    assert events.mock_calls == [
+        call.post(
+            "/_toolframe/v1/services/entry-register/entry-register.entries/create_entry",
+            json={"label": "Retained upgrade row", "value": 42},
+        ),
+        call.candidate(tmp_path),
+        call.environment(tmp_path, events.candidate.return_value, "live"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stage", "operation"), [("previous", "create_entry"), ("upgraded", "list_entries")]
+)
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        (
+            b'{"error":{"code":"dependency_unavailable","message":"private"}}',
+            "dependency_unavailable",
+        ),
+        (b'{"error":{"code":"private-code"}}', "unknown"),
+        (b'{"error":{"code":["private"]}}', "unknown"),
+        (b"private body", "unknown"),
+        (b'{"error":{"code":"peer_closed"}}' + b" " * 4096, "unknown"),
+    ],
+    ids=["known", "unlisted", "non-string", "invalid-json", "oversized"],
+)
+def test_entry_failure_is_sanitized_without_replaying_the_post(
+    stage, operation, body, code
+):
+    client = Mock()
+    client.post.return_value = httpx.Response(
+        503,
+        content=body,
+        extensions={"reason_phrase": b"private reason"},
+        request=httpx.Request("POST", "https://private.invalid/path?token=private"),
+    )
+    with pytest.raises(RuntimeError) as failure:
+        verifier.entry_request(client, stage)
+    assert str(failure.value) == (
+        f"Entry Register {stage} {operation} failed with HTTP 503 (code={code})"
+    )
+    client.post.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        (httpx.ReadTimeout("private request"), "unknown"),
+        (Mock(status_code="private status"), "unknown"),
+        (httpx.Response(401, json={"error": {"code": "peer_closed"}}), "401"),
+    ],
+    ids=["transport", "invalid-status", "non-503"],
+)
+def test_entry_request_never_exposes_untrusted_failure_details(failure, status):
+    client = Mock()
+    client.post.side_effect = [failure]
+    with pytest.raises(RuntimeError) as caught:
+        verifier.entry_request(client, "previous")
+    assert str(caught.value) == (
+        f"Entry Register previous create_entry failed with HTTP {status} (code=unknown)"
+    )
+    assert caught.value.__context__ is None
+    client.post.assert_called_once()
+
+
+def test_entry_request_rejects_an_unknown_stage_without_sending_it():
+    client = Mock()
+    with pytest.raises(ValueError, match="^Unknown Entry Register stage$"):
+        verifier.entry_request(client, "private stage")
+    client.post.assert_not_called()
+
+
+def test_entry_request_keeps_the_upgraded_public_route_and_response():
+    client = Mock()
+    client.post.return_value = httpx.Response(200, json={"count": 1})
+    assert verifier.entry_request(client, "upgraded").json() == {"count": 1}
+    client.post.assert_called_once_with(
+        "/api/entry-register/entry-register.entries/list_entries", json={}
+    )
 
 
 @pytest.mark.parametrize(

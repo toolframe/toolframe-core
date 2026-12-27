@@ -18,6 +18,21 @@ import tomlkit
 from ci.selection import checked_record, file_hash, record
 from verification_workspace import create_workspace, managed_verification
 
+PREVIOUS_HEALTH_TTL = 30
+PREVIOUS_HEALTH_INTERVAL = 10
+CORE_503_CODES = {
+    "host_closing",
+    "core_state_unavailable",
+    "core_state_ownership_lost",
+    "plugin_reloading",
+    "dependency_unavailable",
+    "presentation_unavailable",
+    "peer_closed",
+    "cleanup_failed",
+    "auth_unavailable",
+    "auth_transition",
+}
+
 
 def locked_sdk(packages):
     (sdk,) = [package for package in packages if package["name"] == "toolframe-sdk"]
@@ -117,6 +132,19 @@ def entry_register_candidate(home):
     ]["current_candidate"]
 
 
+def previous_health_is_fresh(plugins):
+    # Core 0.8.0 records wall-clock observations during preparation. The oldest
+    # must still cover one normal probe interval when we admit the first write.
+    now = time.time()
+    earliest = now - (PREVIOUS_HEALTH_TTL - PREVIOUS_HEALTH_INTERVAL)
+    for plugin in plugins:
+        runtime = plugin.get("runtime")
+        observed = runtime.get("observed") if isinstance(runtime, dict) else None
+        if type(observed) not in (int, float) or not earliest <= observed <= now:
+            return False
+    return True
+
+
 def wait_for_startup(process, label, count, get):
     deadline = time.monotonic() + 120
     progress = "status unavailable"
@@ -168,15 +196,75 @@ def wait_for_startup(process, label, count, get):
                     code = "unknown"
                 raise RuntimeError(f"{label} startup {state} (code={code}, {progress})")
             if state == "succeeded" and healthy == count and not pending:
-                # HTTP timeouts bound individual I/O phases, not the whole request.
-                if time.monotonic() >= deadline:
-                    break
-                return status
+                if label == "previous" and not previous_health_is_fresh(
+                    status["plugins"]
+                ):
+                    progress += ", observations=stale"
+                else:
+                    # HTTP timeouts bound individual I/O phases, not the whole request.
+                    if time.monotonic() >= deadline:
+                        break
+                    return status
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         time.sleep(min(0.2, remaining))
     raise TimeoutError(f"{label} startup timed out ({progress})")
+
+
+def service_error_code(response):
+    if len(response.content) > 4096:
+        return "unknown"
+    try:
+        payload = response.json()
+    except ValueError, RecursionError:
+        return "unknown"
+    match payload:
+        case {"error": {"code": str(code)}} if code in CORE_503_CODES:
+            return code
+    return "unknown"
+
+
+def entry_request(client, stage):
+    if stage == "previous":
+        prefix, operation = "/_toolframe/v1/services", "create_entry"
+        data = {"label": "Retained upgrade row", "value": 42}
+    elif stage == "upgraded":
+        prefix, operation = "/api", "list_entries"
+        data = {}
+    else:
+        raise ValueError("Unknown Entry Register stage")
+    path = f"{prefix}/entry-register/entry-register.entries/{operation}"
+    try:
+        response = client.post(path, json=data)
+    except httpx.HTTPError:
+        status = code = "unknown"
+    else:
+        status = response.status_code
+        if type(status) is int and 200 <= status < 300:
+            return response
+        if type(status) is not int or not 400 <= status <= 599:
+            status = "unknown"
+        code = service_error_code(response) if status == 503 else "unknown"
+    # Keep request URLs, reason phrases and plugin-controlled text out of CI.
+    raise RuntimeError(
+        f"Entry Register {stage} {operation} failed with HTTP {status} (code={code})"
+    )
+
+
+def save_previous_entry(client, home, original, expected_sdk):
+    # Write before filesystem reads and the installed-SDK subprocess can age the
+    # observations we just checked. Verify the original environment before disable.
+    entry_request(client, "previous")
+    package = entry_register_candidate(home)
+    environment = entry_register_environment(
+        home, package, original["active_status"]["environment"]
+    )
+    if (environment["sdk_version"], environment["sdk_wheel_sha256"]) != expected_sdk:
+        raise ValueError(
+            "The old worker did not install the SDK from its host's release"
+        )
+    return package, environment
 
 
 @managed_verification
@@ -362,23 +450,10 @@ def main():
     process, log, status = start(old, "previous", 7)
     try:
         original = row(status)
-        original_package = entry_register_candidate(home)
-        original_environment = entry_register_environment(
-            home, original_package, original["active_status"]["environment"]
+        original_package, original_environment = save_previous_entry(
+            client, home, original, (baseline_version, baseline_wheel["sha256"])
         )
-        if (
-            original_environment["sdk_version"],
-            original_environment["sdk_wheel_sha256"],
-        ) != (baseline_version, baseline_wheel["sha256"]):
-            raise ValueError(
-                "The old worker did not install the SDK from its host's release"
-            )
         report["original_environment"] = original_environment
-        response = client.post(
-            "/_toolframe/v1/services/entry-register/entry-register.entries/create_entry",
-            json={"label": "Retained upgrade row", "value": 42},
-        )
-        response.raise_for_status()
         reviewed("disable")
         assert not row(get("status"))["desired"]["enabled"]
         record(
@@ -417,11 +492,7 @@ def main():
         assert (
             current["active_status"]["version"] == original["active_status"]["version"]
         )
-        response = client.post(
-            "/api/entry-register/entry-register.entries/list_entries", json={}
-        )
-        response.raise_for_status()
-        entries = response.json()
+        entries = entry_request(client, "upgraded").json()
         assert entries["count"] == 1 and entries["entries"][0]["value"] == 42
         final = tomlkit.parse((home / "toolframe.toml").read_text())
         assert (
