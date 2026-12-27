@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import os
+import platform
 import shutil
 import socket
 import subprocess
@@ -27,9 +28,9 @@ def locked_sdk(packages):
     return sdk["version"], source
 
 
-def sdk_index(directory, wheels):
-    """Expose exact historical and candidate SDK files for this upgrade only."""
-    project = directory / "toolframe-sdk"
+def index_wheels(directory, name, wheels):
+    """Expose exact wheel URLs and hashes for this upgrade only."""
+    project = directory / name
     project.mkdir(parents=True)
     links = []
     for wheel in wheels:
@@ -37,6 +38,28 @@ def sdk_index(directory, wheels):
         links.append(f'<a href="{url}">{html.escape(wheel["filename"])}</a>')
     (project / "index.html").write_text("<!doctype html>\n" + "\n".join(links) + "\n")
     return directory.as_uri()
+
+
+def previous_worker_env(env, directory, sdk):
+    index = index_wheels(directory, "toolframe-sdk", [sdk])
+    if platform.system() == "Darwin" and platform.machine() == "x86_64":
+        # Core 0.8.0 cannot pass --only-binary caio to its FastMCP resolver.
+        # Offer the compatible PyPI wheel so uv can backtrack through aiofile
+        # without compiling Rust during startup. Constraints break pylock sync.
+        caio = record(
+            {
+                "url": (
+                    "https://files.pythonhosted.org/packages/07/89/"
+                    "8ac66be63f2996ed79d1e22f12ebe36711bcf1c25347b8d7a44d0287244c/"
+                    "caio-0.13.0-py3-none-any.whl"
+                ),
+                "hashes": {
+                    "sha256": "8ec40931468f9d88a70f24088e0600eee709d0f8463099081eafcc1983358bf7"
+                },
+            }
+        )
+        index_wheels(directory, "caio", [caio])
+    return {**env, "UV_INDEX": index, "UV_INDEX_STRATEGY": "first-index"}
 
 
 def entry_register_environment(home, candidate, active_id, expected=None):
@@ -152,9 +175,8 @@ def main():
     ):
         raise ValueError("Expected the published Toolframe 0.8.0 baseline")
     baseline_version, baseline_wheel = locked_sdk(host_packages)
-    previous_env.update(
-        UV_INDEX=sdk_index(directory / "previous-index", [baseline_wheel]),
-        UV_INDEX_STRATEGY="first-index",
+    previous_env = previous_worker_env(
+        previous_env, directory / "previous-index", baseline_wheel
     )
     if args.wheelhouse:
         (candidate_sdk,) = args.wheelhouse.resolve().glob("toolframe_sdk-*.whl")
@@ -172,7 +194,9 @@ def main():
             raise ValueError(
                 "Candidate SDK conflicts with the original published wheel"
             )
-        upgrade_index = sdk_index(directory / "upgrade-index", wheels)
+        upgrade_index = index_wheels(
+            directory / "upgrade-index", "toolframe-sdk", wheels
+        )
         candidate_env.update(
             UV_INDEX=" ".join(
                 filter(None, [upgrade_index, candidate_env.get("UV_INDEX")])

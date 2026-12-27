@@ -2,6 +2,8 @@
 
 import hashlib
 import importlib.util
+import platform
+import re
 import shutil
 import sys
 import venv
@@ -16,6 +18,51 @@ spec = importlib.util.spec_from_file_location(
 )
 verifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verifier)
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "wheel_only"),
+    [
+        ("Darwin", "x86_64", True),
+        ("Darwin", "arm64", False),
+        ("Linux", "x86_64", False),
+        ("Linux", "aarch64", False),
+    ],
+)
+def test_only_previous_intel_macos_workers_get_a_caio_wheel(
+    tmp_path, monkeypatch, system, machine, wheel_only
+):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    sdk = {
+        "filename": "toolframe_sdk-0.4.1-py3-none-any.whl",
+        "url": "https://files.pythonhosted.org/packages/toolframe_sdk-0.4.1-py3-none-any.whl",
+        "sha256": "b" * 64,
+    }
+    env = {"UV_CONSTRAINT": "/existing constraint.txt"}
+    previous = tmp_path / "previous-index"
+    actual = verifier.previous_worker_env(env, previous, sdk)
+    assert env == {"UV_CONSTRAINT": "/existing constraint.txt"}
+    assert actual == {
+        **env,
+        "UV_INDEX": previous.as_uri(),
+        "UV_INDEX_STRATEGY": "first-index",
+    }
+    sdk_page = (previous / "toolframe-sdk/index.html").read_text()
+    assert f"{sdk['url']}#sha256={sdk['sha256']}" in sdk_page
+    caio_page = previous / "caio/index.html"
+    assert caio_page.exists() is wheel_only
+    if wheel_only:
+        (link,) = re.findall(r'href="([^"]+)"', caio_page.read_text())
+        assert re.fullmatch(
+            r"https://files\.pythonhosted\.org/packages/[a-f0-9/]+/"
+            r"caio-0\.13\.0-py3-none-any\.whl#sha256=[0-9a-f]{64}",
+            link,
+        )
+    upgrade = tmp_path / "upgrade-index"
+    verifier.index_wheels(upgrade, "toolframe-sdk", [sdk])
+    assert (upgrade / "toolframe-sdk/index.html").read_text() == sdk_page
+    assert not (upgrade / "caio").exists()
 
 
 @pytest.mark.parametrize(
