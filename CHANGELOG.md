@@ -2,6 +2,24 @@
 
 For installation and platform support, see the [README](README.md).
 
+## v0.10.1 — 2026-12-27
+
+### Fixed
+
+- Core and newly installed plugin workers use SDK 0.4.5, so
+  `typing.get_type_hints(bind_tool)` resolves `DeclaredService` without a
+  custom namespace.
+
+### Upgrade notes
+
+- Upgrade the launcher and Core together to 0.10.1. The tracing extra also
+  requires SDK 0.4.5.
+- Existing workers can keep their locked SDK across restarts. To use the fix
+  in a compatible plugin, update the plugin and reload it.
+
+[Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.10.0...v0.10.1)
+· [Updating existing plugins](https://github.com/toolframe/toolframe-core/blob/v0.10.1/docs/application-templates.md#existing-applications-and-explicit-updates)
+
 ## v0.10.0 — 2026-12-26
 
 ### Added
