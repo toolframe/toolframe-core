@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -18,6 +19,52 @@ from pathlib import Path
 
 from ci import installed_locks
 from verification_workspace import create_workspace, managed_verification
+
+# Only report known Core 503 codes. HTTP reason phrases and error details can
+# contain credentials, local paths, or plugin-controlled text.
+MAX_ERROR_BYTES = 4096
+CORE_503_CODES = {
+    "host_closing",
+    "core_state_unavailable",
+    "core_state_ownership_lost",
+    "plugin_reloading",
+    "dependency_unavailable",
+    "presentation_unavailable",
+    "peer_closed",
+    "cleanup_failed",
+    "auth_unavailable",
+    "auth_transition",
+}
+
+
+def service_error_code(error):
+    try:
+        body = error.read(MAX_ERROR_BYTES + 1)
+        payload = json.loads(body) if len(body) <= MAX_ERROR_BYTES else None
+    except OSError, http.client.HTTPException, ValueError, RecursionError:
+        return "unknown"
+    match payload:
+        case {"error": {"code": str(code)}} if code in CORE_503_CODES:
+            return code
+    return "unknown"
+
+
+def entry_request(post, operation, data, *, offline):
+    if operation not in ("create_entry", "list_entries"):
+        raise ValueError("Unknown Entry Register operation")
+    service = "/_toolframe/v1/services/entry-register/entry-register.entries/"
+    try:
+        return post(service + operation, data)
+    except urllib.error.HTTPError as error:
+        with error:
+            status = error.code
+            if type(status) is not int or not 400 <= status <= 599:
+                status = "unknown"
+            code = service_error_code(error) if status == 503 else "unknown"
+    phase = "offline" if offline else "online"
+    raise RuntimeError(
+        f"Entry Register {phase} {operation} failed with HTTP {status} (code={code})"
+    )
 
 
 def port():
@@ -301,16 +348,18 @@ def main():
                                     "Offline recreation changed the selected host or worker wheels"
                                 )
                             reports.update(evidence)
-                        service = "/_toolframe/v1/services/entry-register/entry-register.entries/"
+                        post = partial(request, home, endpoint)
                         if not offline:
-                            created = request(
-                                home,
-                                endpoint,
-                                service + "create_entry",
+                            created = entry_request(
+                                post,
+                                "create_entry",
                                 {"label": "Release acceptance", "value": -2.5},
+                                offline=offline,
                             )
                             assert created["version"] == 1
-                        entries = request(home, endpoint, service + "list_entries", {})
+                        entries = entry_request(
+                            post, "list_entries", {}, offline=offline
+                        )
                         assert (
                             entries["count"] == 1
                             and entries["entries"][0]["value"] == -2.5
