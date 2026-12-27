@@ -836,6 +836,27 @@ def test_lookup_error_requires_full_validation(tmp_path, monkeypatch):
     assert (tmp_path / "output").read_text() == "reused=false\n"
 
 
+def test_python_validation_uses_ubuntu_and_the_shared_candidate():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text())
+    python = workflow["jobs"]["python"]
+    assert python["runs-on"] == "ubuntu-24.04"
+    assert python["needs"] == "reuse"
+    downloads = {
+        step["with"]["name"]: step["with"]["path"]
+        for step in python["steps"]
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    }
+    assert downloads == {
+        "dependency-selection": "build/dependency-selection/",
+        "candidate-python-dist": "build/core-dist/",
+    }
+    (command,) = [step["run"] for step in python["steps"] if "run" in step]
+    assert "--checks python --skip-lint" in command
+    assert (
+        "--selection build/dependency-selection --core-dist build/core-dist" in command
+    )
+
+
 def test_validation_gate_rejects_all_incomplete_outcomes():
     workflow = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text())
     script = workflow["jobs"]["result"]["steps"][0]["run"]
