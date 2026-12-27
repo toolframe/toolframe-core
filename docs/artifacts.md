@@ -40,7 +40,20 @@ and the SHA-256 of `dependency-selection/selection.json`. The latter manifest
 identifies the public wheel and sdist for every selected dependency. Python and
 PostgreSQL evidence must match both this manifest and the candidate Core wheel.
 Sealing verifies the wheel, sdist and version constraints against the manifest.
-The PostgreSQL JUnit report must show that all selected tests ran and passed.
+Each Python group reports the full pytest collection, executed node IDs,
+test phases and JUnit results. All groups must agree on the collection,
+source commit, dependency selection, wheel and sdist. The executed sets
+must be disjoint and cover every collected ID exactly once. A missing group,
+failed test or unexpected skip prevents sealing. Each allowed skip must match
+its recorded PostgreSQL reason and appear as a pass in the PostgreSQL report.
+All selected PostgreSQL tests must pass.
+
+`python-validation/pytest.xml` combines the group reports. The bundle also
+retains the group inputs to this summary so verification can recompute it
+before promotion. The macOS ARM64 launcher supplies `macos.json` for its
+additional platform checks. Verification requires the complete passing list
+for the same clean commit, Core wheel and dependency selection.
+
 Each native target reports the actual host and active template workers' wheel
 hashes. The retained-application probe records the original worker environment
 ID, lock hash and SDK version and wheel hash after upgrade.

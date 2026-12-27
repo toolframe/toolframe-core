@@ -18,15 +18,27 @@ The `Source policy` job checks the branch or selected tag and validates commit
 messages on pull request source updates. The quality job runs Ruff and
 Rust formatting once. Both jobs must pass before `validate.yml` starts.
 Publication also checks its release tag and runs the quality gate. Quality checks
-run even when an existing validation bundle is reused. Python integration and
-architecture tests run on macOS ARM64. The PostgreSQL job runs on Ubuntu 24.04 with matching
-client tools and starts its own PostgreSQL 16 service
-and exercises Core journals, failure recovery and simultaneous SQLite/PostgreSQL
-workers. This dedicated job requires every selected test to run and retains
-the JUnit report with its validation evidence.
+run even when an existing validation bundle is reused.
+
+Three Ubuntu 24.04 jobs run the full Python suite in parallel. Each collects
+the entire suite, then runs its assigned files in a fresh workspace on its own
+runner. The [group assignments](../scripts/ci/python_groups.py) balance
+measured test times. New files enter the distribution group automatically.
+That group also checks the wheel and sdist. The summary job verifies the
+[combined evidence](artifacts.md#evidence-and-retention) before making the
+distributions available to the sealing job.
+
+The PostgreSQL job starts PostgreSQL 16 on Ubuntu 24.04 with matching client
+tools. It exercises Core journals, failure recovery and simultaneous
+SQLite/PostgreSQL workers. Every selected case must run and pass, including
+the cases deferred by the general Python suite.
+
 `launcher.yml` builds and exercises native wheels on macOS ARM64, macOS Intel,
 Linux ARM64 and Linux x86-64. Linux wheels use manylinux 2.28 containers. Each job
-has a fresh workspace and uploads only its own validated artifacts.
+has a fresh workspace and uploads only its own validated artifacts. The macOS
+ARM64 job also runs [platform checks](../scripts/ci/macos_checks.py) against
+the candidate Core wheel. These cover process cleanup, locks and filesystem
+behavior. They are reported separately from the Python suite totals.
 
 The independent `PR policy` check validates the current pull request title.
 It runs when a PR is opened, synchronized, reopened or edited. Correcting a
@@ -126,6 +138,16 @@ python3.14 scripts/ci/validate.py --checks launcher --target aarch64-apple-darwi
   --selection build/ci-selection --core-dist build/core-dist --output build/check-launcher
 ```
 
+For a single Python group, add `--group mcp`, `--group host` or
+`--group distribution` to the Python command above, keeping both input
+directories. Without `--group`, the command runs the full suite and checks
+the distributions. On Apple Silicon, reproduce the additional checks with
+
+```sh
+python3.14 scripts/ci/check-macos.py --selection build/ci-selection \
+  --core-dist build/core-dist --output build/check-macos/macos.json
+```
+
 Use a new selection destination and a new output directory for each check.
 For a single check the validator can resolve and build its inputs itself.
 To reproduce a published candidate, download its attested
@@ -167,9 +189,16 @@ Hosted validation uses the completed quality gate. The installed Core wheel
 ships the authoring skill, basic template and licenses. Skill evaluation inputs
 stay in the source distribution.
 
-Native validation runs Rust tests on every target. `prepare-launcher.py` creates
-a separate wheelhouse for prepublication application tests. It never puts those
-wheels in the native build tree. Intel builds fetch the
+Native validation runs Rust tests on every target. The launcher workflow
+caches Cargo registry data and compiled dependencies. Debug and release
+builds use separate target directories and keys. The keys include the host
+and target, toolchain, lockfile and [build settings](../scripts/ci/cargo_cache.py).
+Linux release builds also use the resolved manylinux image digest. Fork PRs
+run without these caches. Every build recompiles the launcher, exports its
+binary from the new wheel and runs the installed checks.
+
+`prepare-launcher.py` creates a separate wheelhouse for application tests.
+It keeps those wheels outside the native build tree. Intel builds fetch the
 [pinned cryptography companion](intel-companion.md), verifying its SHA-256, size,
 distribution metadata and platform/ABI tag. Ordinary CI and publication never
 compile this dependency or fall back to a source build when a download fails.
