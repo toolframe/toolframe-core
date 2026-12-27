@@ -74,6 +74,17 @@ class Runtime:
     epoch: str | None = None
     _logged_state: str | None = field(default=None, repr=False)
 
+    def observe_ready(self, health):
+        self.health = health
+        self.observed = time.time()
+        if health.get("runtime") != "ready" or health.get("business") in (
+            "failed",
+            "not_ready",
+        ):
+            raise PluginError(
+                "health_failed", f"{self.name} did not become ready", health
+            )
+
 
 @dataclass
 class Root:
@@ -1326,7 +1337,7 @@ class Host:
                 "ensure_store",
                 {"owner": name, "schema": definition.store.model_dump()},
             )
-        runtime.health = await self.probe(
+        health = await self.probe(
             runtime,
             "runtime.activate",
             {
@@ -1345,13 +1356,7 @@ class Host:
                 else None,
             },
         )
-        runtime.observed = time.time()
-        if runtime.health.get("runtime") != "ready" or runtime.health.get(
-            "business"
-        ) in ("failed", "not_ready"):
-            raise PluginError(
-                "health_failed", f"{name} did not become ready", runtime.health
-            )
+        runtime.observe_ready(health)
         (await self.record(runtime, "prepared"))
         return runtime
 
@@ -1567,15 +1572,30 @@ class Host:
                     errors[name] = str(error)
         if errors:
             raise PluginError("resume_failed", "Some workers could not resume", errors)
-        # All acknowledgements precede a single admission barrier. No partial cohort
-        # may write while another member can still cause pre-admission recovery.
-        for name in affected:
-            runtime = self.runtimes.get(name)
-            if runtime:
-                runtime.admitted = True
-                (await self.record(runtime, "active"))
-                if name not in self.cleanup_blocked:
-                    self.gated.discard(name)
+        # Gated workers miss periodic probes during activation. Check any
+        # observation that could expire before the next health cycle.
+        cohort = [self.runtimes[name] for name in affected if name in self.runtimes]
+        settings = self.composition.runtime
+        for runtime in cohort:
+            if (
+                time.time() + settings.health_interval
+                >= runtime.observed + settings.health_ttl
+            ):
+                runtime.observe_ready(await self.probe(runtime))
+
+        # Keep admission closed through every acknowledgement and health check.
+        for runtime in cohort:
+            await self.record(runtime, "active")
+        now = time.time()
+        for runtime in cohort:
+            if now - runtime.observed > settings.health_ttl:
+                raise PluginError(
+                    "health_failed", f"{runtime.name} health expired before admission"
+                )
+        for runtime in cohort:
+            runtime.admitted = True
+            if runtime.name not in self.cleanup_blocked:
+                self.gated.discard(runtime.name)
         self.changed.set()
 
     async def replace(self, proposed, changed, operation, *, migration=None):

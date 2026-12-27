@@ -455,6 +455,97 @@ async def test_descendant_survivor_blocks_replacement_until_explicit_force(
     }
 
 
+async def test_slow_activation_refreshes_dependency_before_first_service_call(
+    host, tmp_path, monkeypatch
+):
+    import time
+
+    for name, dependency in (("alpha", None), ("beta", "alpha")):
+        source = fixture_source(tmp_path, name, dependency=dependency)
+        result = await operate(host, "add", source=str(source), enable=True)
+        assert result["status"] == "succeeded", result
+
+    # Stand in for the tail of a slow activation. The dependency's original
+    # observation is still valid, but will expire before the next health cycle.
+    host.composition.runtime.health_interval = 10
+    host.composition.runtime.health_ttl = 30
+    members = ["alpha", "beta"]
+    host.gated.update(members)
+    for runtime in host.runtimes.values():
+        runtime.admitted = False
+    host.runtimes["alpha"].observed = time.time() - 26
+    original_probe = host.probe
+    probes = []
+
+    async def probe(runtime):
+        if runtime.name in host.gated:
+            assert all(not host.runtimes[name].admitted for name in members)
+            probes.append(runtime.name)
+        return await original_probe(runtime)
+
+    monkeypatch.setattr(host, "probe", probe)
+    await host._resume(members)
+    # Account for the time spent checking the installed environment after
+    # readiness, without waiting for a timer or issuing a second service call.
+    host.runtimes["alpha"].observed -= 5
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(host, manage_lifespan=False)),
+        base_url="http://127.0.0.1:9876",
+        headers={"Authorization": f"Bearer {host.token}"},
+    ) as client:
+        response = await client.post(
+            "/_toolframe/v1/services/beta/beta.service/echo", json={}
+        )
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"version": "old"}
+    assert probes == ["alpha"]
+
+
+@pytest.mark.parametrize("failure", ["runtime", "business", "expired"])
+async def test_failed_admission_probe_keeps_entire_cohort_closed(
+    host, monkeypatch, failure
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from toolframe_core.host import Runtime
+
+    members = ["first", "second"]
+    host.runtimes = {
+        name: Runtime(
+            name,
+            "generation",
+            {"id": name},
+            worker=SimpleNamespace(pid=42, request=AsyncMock()),
+        )
+        for name in members
+    }
+    host.gated.update(members)
+
+    async def probe(runtime):
+        if runtime.name == "second":
+            if failure == "runtime":
+                return {"runtime": "failed"}
+            if failure == "business":
+                return {"runtime": "ready", "business": "not_ready"}
+            # A slow second probe can invalidate the first observation.
+            host.runtimes["first"].observed -= host.composition.runtime.health_ttl + 1
+        return {"runtime": "ready"}
+
+    observed = AsyncMock(side_effect=probe)
+    monkeypatch.setattr(host, "probe", observed)
+    try:
+        with pytest.raises(PluginError) as caught:
+            await host._resume(members)
+        assert caught.value.code == "health_failed"
+        assert observed.await_count == 2
+        assert host.gated == set(members)
+        assert all(not runtime.admitted for runtime in host.runtimes.values())
+    finally:
+        host.runtimes.clear()
+        host.gated.clear()
+
+
 async def test_resume_barrier_never_admits_a_partial_cohort(host):
     from types import SimpleNamespace
 
