@@ -18,35 +18,16 @@ from functools import partial
 from pathlib import Path
 
 from ci import installed_locks
+from ci.service_errors import MAX_ERROR_BYTES, service_error_code
 from verification_workspace import create_workspace, managed_verification
 
-# Only report known Core 503 codes. HTTP reason phrases and error details can
-# contain credentials, local paths, or plugin-controlled text.
-MAX_ERROR_BYTES = 4096
-CORE_503_CODES = {
-    "host_closing",
-    "core_state_unavailable",
-    "core_state_ownership_lost",
-    "plugin_reloading",
-    "dependency_unavailable",
-    "presentation_unavailable",
-    "peer_closed",
-    "cleanup_failed",
-    "auth_unavailable",
-    "auth_transition",
-}
 
-
-def service_error_code(error):
+def read_service_error(error):
     try:
         body = error.read(MAX_ERROR_BYTES + 1)
-        payload = json.loads(body) if len(body) <= MAX_ERROR_BYTES else None
     except OSError, http.client.HTTPException, ValueError, RecursionError:
         return "unknown"
-    match payload:
-        case {"error": {"code": str(code)}} if code in CORE_503_CODES:
-            return code
-    return "unknown"
+    return service_error_code(body)
 
 
 def entry_request(post, operation, data, *, offline):
@@ -60,7 +41,7 @@ def entry_request(post, operation, data, *, offline):
             status = error.code
             if type(status) is not int or not 400 <= status <= 599:
                 status = "unknown"
-            code = service_error_code(error) if status == 503 else "unknown"
+            code = read_service_error(error) if status == 503 else "unknown"
     phase = "offline" if offline else "online"
     raise RuntimeError(
         f"Entry Register {phase} {operation} failed with HTTP {status} (code={code})"

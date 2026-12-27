@@ -16,22 +16,11 @@ from pathlib import Path
 import httpx
 import tomlkit
 from ci.selection import checked_record, file_hash, record
+from ci.service_errors import service_error_code
 from verification_workspace import create_workspace, managed_verification
 
 PREVIOUS_HEALTH_TTL = 30
 PREVIOUS_HEALTH_INTERVAL = 10
-CORE_503_CODES = {
-    "host_closing",
-    "core_state_unavailable",
-    "core_state_ownership_lost",
-    "plugin_reloading",
-    "dependency_unavailable",
-    "presentation_unavailable",
-    "peer_closed",
-    "cleanup_failed",
-    "auth_unavailable",
-    "auth_transition",
-}
 
 
 def locked_sdk(packages):
@@ -212,19 +201,6 @@ def wait_for_startup(process, label, count, get):
     raise TimeoutError(f"{label} startup timed out ({progress})")
 
 
-def service_error_code(response):
-    if len(response.content) > 4096:
-        return "unknown"
-    try:
-        payload = response.json()
-    except ValueError, RecursionError:
-        return "unknown"
-    match payload:
-        case {"error": {"code": str(code)}} if code in CORE_503_CODES:
-            return code
-    return "unknown"
-
-
 def entry_request(client, stage):
     if stage == "previous":
         prefix, operation = "/_toolframe/v1/services", "create_entry"
@@ -245,7 +221,7 @@ def entry_request(client, stage):
             return response
         if type(status) is not int or not 400 <= status <= 599:
             status = "unknown"
-        code = service_error_code(response) if status == 503 else "unknown"
+        code = service_error_code(response.content) if status == 503 else "unknown"
     # Keep request URLs, reason phrases and plugin-controlled text out of CI.
     raise RuntimeError(
         f"Entry Register {stage} {operation} failed with HTTP {status} (code={code})"
