@@ -8,7 +8,7 @@ import shutil
 import sys
 import venv
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import httpx
 import pytest
@@ -58,13 +58,13 @@ def test_terminal_startup_failure_is_immediate_and_sanitized(
     assert state in str(failure.value)
     assert f"code={visible}" in str(failure.value)
     assert "private" not in str(failure.value)
-    get.assert_called_once_with("status")
+    get.assert_called_once_with("status", timeout=30)
     clock.sleep.assert_not_called()
 
 
 def test_upgrade_waits_for_healthy_workers_and_all_pending_operations(monkeypatch):
     clock = Mock()
-    clock.monotonic.side_effect = [0, 0, 1, 2, 3, 4, 5, 120]
+    clock.monotonic.return_value = 0
     monkeypatch.setattr(verifier, "time", clock)
     unrelated = startup_snapshot("succeeded", 6)
     unrelated["operations"][0]["request"] = {}
@@ -95,6 +95,33 @@ def test_startup_fails_if_core_exits_before_status_is_available():
     get.assert_not_called()
 
 
+@pytest.mark.parametrize("returned_at", [120.0, 120.754])
+def test_startup_rejects_a_healthy_reply_at_or_after_the_deadline(
+    monkeypatch, returned_at
+):
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 119.852, returned_at, returned_at]
+    monkeypatch.setattr(verifier, "time", clock)
+    get = Mock(return_value=startup_snapshot("succeeded", 7))
+    with pytest.raises(TimeoutError, match="previous startup timed out"):
+        verifier.wait_for_startup(Mock(poll=lambda: None), "previous", 7, get)
+    get.assert_called_once_with("status", timeout=pytest.approx(0.148))
+    clock.sleep.assert_not_called()
+
+
+def test_startup_accepts_a_healthy_reply_within_the_remaining_budget(monkeypatch):
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 119.852, 119.999]
+    monkeypatch.setattr(verifier, "time", clock)
+    ready = startup_snapshot("succeeded", 6)
+    get = Mock(return_value=ready)
+    assert (
+        verifier.wait_for_startup(Mock(poll=lambda: None), "upgraded", 6, get) is ready
+    )
+    get.assert_called_once_with("status", timeout=pytest.approx(0.148))
+    clock.sleep.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("response", "progress"),
     [
@@ -107,14 +134,18 @@ def test_startup_timeout_uses_one_deadline_and_only_safe_progress(
     monkeypatch, response, progress
 ):
     clock = Mock()
-    clock.monotonic.side_effect = [0, 0, 119.9, 120]
+    clock.monotonic.side_effect = [0, 0, 0, 119.9, 119.9, 120]
     monkeypatch.setattr(verifier, "time", clock)
     get = Mock(side_effect=[response, response])
     with pytest.raises(TimeoutError) as failure:
         verifier.wait_for_startup(Mock(poll=lambda: None), "previous", 7, get)
     assert progress in str(failure.value)
     assert "private" not in str(failure.value)
-    assert get.call_count == 2
+    assert get.call_args_list == [
+        call("status", timeout=30),
+        call("status", timeout=pytest.approx(0.1)),
+    ]
+    assert clock.sleep.call_args_list == [call(0.2), call(pytest.approx(0.1))]
 
 
 @pytest.mark.parametrize(

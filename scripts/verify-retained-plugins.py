@@ -120,11 +120,14 @@ def entry_register_candidate(home):
 def wait_for_startup(process, label, count, get):
     deadline = time.monotonic() + 120
     progress = "status unavailable"
-    while time.monotonic() < deadline:
+    while True:
         if process.poll() is not None:
             raise RuntimeError(f"{label} Core exited during startup")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            status = get("status")
+            status = get("status", timeout=min(30, remaining))
         except httpx.HTTPError:
             progress = "status unavailable"
         else:
@@ -165,8 +168,14 @@ def wait_for_startup(process, label, count, get):
                     code = "unknown"
                 raise RuntimeError(f"{label} startup {state} (code={code}, {progress})")
             if state == "succeeded" and healthy == count and not pending:
+                # HTTP timeouts bound individual I/O phases, not the whole request.
+                if time.monotonic() >= deadline:
+                    break
                 return status
-        time.sleep(0.2)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.2, remaining))
     raise TimeoutError(f"{label} startup timed out ({progress})")
 
 
@@ -269,8 +278,8 @@ def main():
         base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30
     )
 
-    def get(path):
-        response = client.get("/_toolframe/v1/" + path)
+    def get(path, **options):
+        response = client.get("/_toolframe/v1/" + path, **options)
         response.raise_for_status()
         return response.json()
 
