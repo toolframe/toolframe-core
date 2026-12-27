@@ -1576,21 +1576,22 @@ class Host:
         # observation that could expire before the next health cycle.
         cohort = [self.runtimes[name] for name in affected if name in self.runtimes]
         settings = self.composition.runtime
-        for runtime in cohort:
-            if (
-                time.time() + settings.health_interval
-                >= runtime.observed + settings.health_ttl
-            ):
+        interval, ttl = settings.health_interval, settings.health_ttl
+        for runtime in sorted(cohort, key=lambda member: member.observed):
+            if time.time() + interval >= runtime.observed + ttl:
                 runtime.observe_ready(await self.probe(runtime))
 
         # Keep admission closed through every acknowledgement and health check.
         for runtime in cohort:
             await self.record(runtime, "active")
-        now = time.time()
+        # A slow probe or state write can consume an earlier result's margin.
+        # When a full interval cannot fit in the TTL, require freshness at entry.
+        through = time.time() + (interval if interval < ttl else 0)
         for runtime in cohort:
-            if now - runtime.observed > settings.health_ttl:
+            if runtime.observed + ttl <= through:
                 raise PluginError(
-                    "health_failed", f"{runtime.name} health expired before admission"
+                    "health_failed",
+                    f"{runtime.name} health expires too soon for admission",
                 )
         for runtime in cohort:
             runtime.admitted = True

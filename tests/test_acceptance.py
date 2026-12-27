@@ -501,7 +501,7 @@ async def test_slow_activation_refreshes_dependency_before_first_service_call(
     assert probes == ["alpha"]
 
 
-@pytest.mark.parametrize("failure", ["runtime", "business", "expired"])
+@pytest.mark.parametrize("failure", ["runtime", "business", "expired", "expires_soon"])
 async def test_failed_admission_probe_keeps_entire_cohort_closed(
     host, monkeypatch, failure
 ):
@@ -510,6 +510,8 @@ async def test_failed_admission_probe_keeps_entire_cohort_closed(
 
     from toolframe_core.host import Runtime
 
+    host.composition.runtime.health_interval = 1
+    host.composition.runtime.health_ttl = 3
     members = ["first", "second"]
     host.runtimes = {
         name: Runtime(
@@ -528,8 +530,8 @@ async def test_failed_admission_probe_keeps_entire_cohort_closed(
                 return {"runtime": "failed"}
             if failure == "business":
                 return {"runtime": "ready", "business": "not_ready"}
-            # A slow second probe can invalidate the first observation.
-            host.runtimes["first"].observed -= host.composition.runtime.health_ttl + 1
+            # The first result may still be fresh but expire before the next cycle.
+            host.runtimes["first"].observed -= 4 if failure == "expired" else 2.65
         return {"runtime": "ready"}
 
     observed = AsyncMock(side_effect=probe)
@@ -544,6 +546,18 @@ async def test_failed_admission_probe_keeps_entire_cohort_closed(
     finally:
         host.runtimes.clear()
         host.gated.clear()
+
+
+@pytest.mark.parametrize("interval", [30, 60])
+async def test_long_health_interval_still_admits_fresh_workers(
+    host, tmp_path, interval
+):
+    host.composition.runtime.health_interval = interval
+    host.composition.runtime.health_ttl = 30
+    source = fixture_source(tmp_path, "alpha")
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    assert host.healthy_runtime("alpha")
 
 
 async def test_health_refresh_does_not_clear_a_cleanup_gate(host, tmp_path):
