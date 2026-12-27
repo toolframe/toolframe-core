@@ -145,6 +145,11 @@ jobs:
           uv tool run --from twine==7.0.0 twine check --strict build/launcher-dist/wheels/*
           python scripts/ci/check-launcher-wheel.py --output build/launcher-dist \
             --wheelhouse build/launcher-inputs/validation-wheels --index build/launcher-inputs/index
+      - name: Check macOS processes, locks and filesystem behavior
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: >-
+          python scripts/ci/check-macos.py --selection build/dependency-selection
+          --core-dist build/core-dist --output build/launcher-dist/macos.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: launcher-wheel-${{ matrix.target }}

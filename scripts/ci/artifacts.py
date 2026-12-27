@@ -17,6 +17,7 @@ from urllib.parse import urlencode
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ci import macos_checks
 from ci.python_groups import GROUPS, check_group, junit_nodeid, unique_nodes
 from ci.selection import (
     HOST,
@@ -355,6 +356,16 @@ def check_layout(directory, version, build_source):
             if hashes[item["filename"]]["sha256"] != item["sha256"]:
                 raise ValueError("Companion checksum mismatch")
         evidence = directory / f"launcher-evidence-{target}"
+        if target == "aarch64-apple-darwin":
+            macos = evidence / "macos.json"
+            if not macos.is_file():
+                raise ValueError("Missing macOS validation evidence")
+            macos_checks.check_macos_report(
+                read_json(macos),
+                commit=build_source["commit"],
+                core_sha256=core_digest,
+                selection_sha256=selection_digest,
+            )
         for name in ("acceptance.json", "skill.json", "retained.json"):
             if not (evidence / name).is_file():
                 raise ValueError(f"Missing installed launcher evidence: {target}")

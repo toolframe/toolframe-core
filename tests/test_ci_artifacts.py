@@ -261,6 +261,22 @@ def bundle(tmp_path):
                     "retained_environment": old_worker,
                 },
             )
+    write(
+        directory / "launcher-evidence-aarch64-apple-darwin/macos.json",
+        {
+            "checks": "macos",
+            "platform": "Darwin",
+            "architecture": "arm64",
+            "macos_version": "15.0",
+            "python": artifacts.macos_checks.PYTHON,
+            "passed": True,
+            "core_commit": PR_SOURCE["commit"],
+            "core_dirty": False,
+            "core_sha256": wheels[core_wheel],
+            "selection_sha256": selection_sha256,
+            "nodeids": list(artifacts.macos_checks.MACOS_NODEIDS),
+        },
+    )
     artifacts.seal(directory, PR_SOURCE, IDENTITY)
     return directory
 
@@ -616,6 +632,53 @@ def test_release_retry_without_a_receipt_distinguishes_unstarted_and_lost_snapsh
     api.artifact.update(name="release-selection", expired=True)
     with pytest.raises(ValueError, match="unavailable"):
         artifacts.restore_release_receipt(api, RELEASE_SOURCE, output)
+
+
+def test_launcher_runs_macos_checks_on_the_native_arm_candidate():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/launcher.yml").read_text())
+    steps = workflow["jobs"]["launcher"]["steps"]
+    (check,) = [s for s in steps if "check-macos.py" in s.get("run", "")]
+    assert check["if"] == "matrix.target == 'aarch64-apple-darwin'"
+    assert not check.get("continue-on-error")
+    assert check["run"].split() == [
+        "python",
+        "scripts/ci/check-macos.py",
+        "--selection",
+        "build/dependency-selection",
+        "--core-dist",
+        "build/core-dist",
+        "--output",
+        "build/launcher-dist/macos.json",
+    ]
+    evidence = next(
+        s
+        for s in steps
+        if s.get("with", {}).get("name", "").startswith("launcher-evidence-")
+    )
+    assert steps.index(check) < steps.index(evidence)
+    assert "build/launcher-dist/*.json" in evidence["with"]["path"]
+
+
+@pytest.mark.parametrize("change", ["missing", "incomplete", "different_commit"])
+def test_macos_proof_is_required_for_sealing_and_reuse(bundle, change):
+    path = bundle / "launcher-evidence-aarch64-apple-darwin/macos.json"
+    evidence = json.loads(path.read_text())
+    if change == "missing":
+        path.unlink()
+    else:
+        if change == "different_commit":
+            evidence["core_commit"] = MAIN_SOURCE["commit"]
+        else:
+            evidence["nodeids"].pop()
+        write(path, evidence)
+    with pytest.raises(ValueError, match="macOS"):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+    # A self-consistent file inventory alone must never authorize promotion.
+    manifest = json.loads((bundle / "candidate.json").read_text())
+    manifest["files"] = artifacts.inventory(bundle)
+    write(bundle / "candidate.json", manifest)
+    with pytest.raises(ValueError, match="macOS"):
+        artifacts.verify(bundle, IDENTITY)
 
 
 @pytest.mark.parametrize("job", ["python", "postgres", *artifacts.TARGETS])
