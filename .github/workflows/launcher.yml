@@ -30,6 +30,11 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      CARGO_HOME: ${{ github.workspace }}/build/cargo/home
+      CARGO_TARGET_DIR: ${{ github.workspace }}/build/cargo/wheel
+      TOOLFRAME_RUST: '1.94.1'
+      CACHE_ALLOWED: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       TOOLFRAME_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,9 +48,36 @@ jobs:
           version: '0.13.7'
           enable-cache: false
       - name: Install the Rust toolchain
-        run: rustup toolchain install 1.94.1 --profile minimal
+        run: rustup toolchain install "$TOOLFRAME_RUST" --profile minimal
+      - name: Identify the Cargo build inputs
+        id: cargo
+        run: python scripts/ci/cargo_cache.py >> "$GITHUB_OUTPUT"
+      - name: Cache the registry and native test dependencies
+        id: tests
+        if: env.CACHE_ALLOWED == 'true'
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: cargo-${{ runner.os }}-${{ matrix.runner }}-${{ matrix.target }}-debug-${{ steps.cargo.outputs.hash }}
+          path: |
+            build/cargo/home/registry/index
+            build/cargo/home/registry/cache
+            build/cargo/tests/debug/.fingerprint
+            build/cargo/tests/debug/build
+            build/cargo/tests/debug/deps
       - name: Verify the launcher source
-        run: cargo +1.94.1 test --locked
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/build/cargo/tests
+          CACHE_HIT: ${{ steps.tests.outcome == 'success' && steps.tests.outputs.cache-hit == 'true' }}
+        run: |
+          if [ "$CACHE_HIT" = true ]; then
+            cargo +"$TOOLFRAME_RUST" clean --locked --workspace
+          else
+            rm -rf build/cargo/home build/cargo/tests
+            mkdir -p "$CARGO_HOME"
+          fi
+          cargo +"$TOOLFRAME_RUST" test --locked
+          cargo +"$TOOLFRAME_RUST" clean --frozen --workspace
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dependency-selection
@@ -58,6 +90,38 @@ jobs:
         run: >-
           python scripts/ci/prepare-launcher.py --target "$TOOLFRAME_TARGET"
           --selection build/dependency-selection --core-dist build/core-dist
+      - name: Resolve the native manylinux image
+        if: matrix.manylinux != 'off'
+        id: manylinux
+        env:
+          MANYLINUX: ${{ matrix.manylinux }}
+        run: |
+          image="quay.io/pypa/manylinux_${MANYLINUX}_${TOOLFRAME_TARGET%%-*}:latest"
+          docker pull "$image"
+          docker image inspect "$image" --format 'image={{index .RepoDigests 0}}' >> "$GITHUB_OUTPUT"
+      - name: Cache host and target release dependencies
+        id: wheel
+        if: env.CACHE_ALLOWED == 'true'
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: cargo-${{ runner.os }}-${{ matrix.runner }}-${{ matrix.target }}-release-${{ steps.manylinux.outputs.image || 'host' }}-${{ steps.cargo.outputs.hash }}
+          path: |
+            build/cargo/wheel/release/.fingerprint
+            build/cargo/wheel/release/build
+            build/cargo/wheel/release/deps
+            build/cargo/wheel/${{ matrix.target }}/release/.fingerprint
+            build/cargo/wheel/${{ matrix.target }}/release/build
+            build/cargo/wheel/${{ matrix.target }}/release/deps
+      - name: Require a fresh launcher build
+        env:
+          CACHE_HIT: ${{ steps.wheel.outcome == 'success' && steps.wheel.outputs.cache-hit == 'true' }}
+        run: |
+          if [ "$CACHE_HIT" = true ]; then
+            cargo +"$TOOLFRAME_RUST" clean --frozen --workspace --release --target "$TOOLFRAME_TARGET"
+          else
+            rm -rf build/cargo/wheel
+          fi
       - name: Build the native wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
@@ -65,8 +129,13 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           maturin-version: 'v1.14.1'
-          rust-toolchain: '1.94.1'
+          rust-toolchain: ${{ env.TOOLFRAME_RUST }}
+          container: ${{ steps.manylinux.outputs.image }}
+          # The action mounts the workspace and forwards CARGO_TARGET_DIR, but filters CARGO_HOME.
+          before-script-linux: export CARGO_HOME="$GITHUB_WORKSPACE/build/cargo/home"
           args: --release --locked --out ../launcher-dist/wheels
+      - name: Remove workspace products before caching dependencies
+        run: cargo +"$TOOLFRAME_RUST" clean --frozen --workspace --release --target "$TOOLFRAME_TARGET"
       - name: Export the identical GitHub Release executable
         run: >-
           python scripts/build-launcher.py finish --target "$TOOLFRAME_TARGET"
