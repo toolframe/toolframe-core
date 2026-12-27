@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from ci.python_groups import GROUPS, check_group
 from ci.selection import file_hash, prepare_sources, resolve_directory, verify_directory
 from verification_workspace import create_workspace, managed_verification
 
@@ -146,9 +147,10 @@ def verify_licenses(core, distribution):
             )
 
 
-def python_checks(root, core, output, env, *, skip_lint=False):
+def python_checks(root, core, output, env, *, skip_lint=False, group=None):
     python = install_validation_environment(core, root, env)
-    if not skip_lint:
+    distribution_checks = group in (None, "distribution")
+    if distribution_checks and not skip_lint:
         run(
             "uv",
             "run",
@@ -168,16 +170,25 @@ def python_checks(root, core, output, env, *, skip_lint=False):
             cwd=core,
             env=env,
         )
+    pytest = (
+        ("python", "-m", "pytest", "-p", "scripts.ci.pytest_nodes", "--ci-group", group)
+        if group
+        else ("pytest",)
+    )
     run(
         "uv",
         "run",
         "--no-sync",
-        "pytest",
+        *pytest,
         "-q",
         f"--junitxml={output / 'pytest.xml'}",
         cwd=core,
         env=env,
     )
+    if group:
+        check_group(output, group)
+    if not distribution_checks:
+        return
     distribution = output / "python-dist"
     shutil.copytree(
         root / "core-dist", distribution, ignore=shutil.ignore_patterns(".gitignore")
@@ -305,6 +316,7 @@ def postgres_checks(root, core, output, env):
     install_validation_environment(core, root, env, postgres=True)
     env = {
         **env,
+        "PYTEST_ADDOPTS": "-p scripts.ci.pytest_nodes",
         "TOOLFRAME_CORE_TEST_ADMIN_DSN": os.environ["TOOLFRAME_CORE_TEST_ADMIN_DSN"],
         **{
             key: os.environ[key]
@@ -357,6 +369,7 @@ def prepare_inputs(root, core, args, env):
         "dependencies": packages,
         "selection_sha256": file_hash(selection / "selection.json"),
         "core_sha256": file_hash(wheel),
+        "core_sdist_sha256": file_hash(next(wheel.parent.glob("*.tar.gz"))),
     }
 
 
@@ -365,6 +378,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--checks", choices=("python", "launcher", "postgres"), required=True
+    )
+    parser.add_argument(
+        "--group", choices=GROUPS, help="Run one Python group against shared inputs"
     )
     parser.add_argument(
         "--skip-lint",
@@ -390,6 +406,10 @@ def main():
         ),
     )
     args = parser.parse_args()
+    if args.group and (
+        args.checks != "python" or not args.selection or not args.core_dist
+    ):
+        parser.error("--group requires --checks python, --selection and --core-dist")
     if sys.version_info[:3] != (3, 14, 7):
         parser.error("Run this script with Python 3.14.7")
     output = args.output.resolve()
@@ -426,10 +446,16 @@ def main():
         "passed": False,
     }
     evidence_file = output / "validation.json"
+    if args.group:
+        evidence["group"] = args.group
     evidence_file.write_text(json.dumps(evidence, indent=2) + "\n")
     evidence.update(prepare_inputs(root, core, args, env))
     evidence_file.write_text(json.dumps(evidence, indent=2) + "\n")
-    if args.checks == "python":
+    if args.group:
+        python_checks(
+            root, core, output, env, skip_lint=args.skip_lint, group=args.group
+        )
+    elif args.checks == "python":
         python_checks(root, core, output, env, skip_lint=args.skip_lint)
     elif args.checks == "postgres":
         postgres_checks(root, core, output, env)
