@@ -546,6 +546,52 @@ async def test_failed_admission_probe_keeps_entire_cohort_closed(
         host.gated.clear()
 
 
+async def test_health_refresh_does_not_clear_a_cleanup_gate(host, tmp_path):
+    source = fixture_source(tmp_path, "alpha")
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    runtime = host.runtimes["alpha"]
+    async with host.mutation:
+        # Hold a real root pending cleanup while the admission probe runs.
+        root = host.begin_root("alpha")
+        host.failed_roots.add(root.id)
+        host.gated.add("alpha")
+        host.cleanup_blocked.add("alpha")
+        runtime.admitted = False
+        runtime.observed = 0
+        try:
+            await host._resume(["alpha"])
+            assert runtime.observed > 0 and runtime.health["runtime"] == "ready"
+            assert "alpha" in host.gated
+            with pytest.raises(PluginError) as caught:
+                host.begin_root("alpha")
+            assert caught.value.code == "plugin_reloading"
+        finally:
+            await host.end_root(root)
+            host.gated.discard("alpha")
+
+
+async def test_finished_call_cannot_reuse_its_path_inside_an_admitted_root(
+    host, tmp_path
+):
+    source = fixture_source(tmp_path, "alpha")
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    root = host.begin_root("alpha")
+    try:
+        await host.invoke(root, "alpha", "alpha.service", "echo", {})
+        # The worker and root are still live, but this invocation has returned.
+        with pytest.raises(PluginError) as caught:
+            await host.worker_call(
+                host.runtimes["alpha"],
+                "service.call",
+                {"root_id": root.id, "chain": ["alpha"], "alias": "late"},
+            )
+        assert caught.value.code == "stale_generation"
+    finally:
+        await host.end_root(root)
+
+
 async def test_resume_barrier_never_admits_a_partial_cohort(host):
     from types import SimpleNamespace
 
