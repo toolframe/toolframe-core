@@ -4,13 +4,14 @@ import base64
 import hashlib
 import html
 import io
+import platform
 import tarfile
 import threading
 import tomllib
 import zipfile
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from dependencies import wheelhouse
@@ -242,8 +243,6 @@ async def test_only_intel_fastmcp_worker_needs_a_caio_wheel(
     wheel_only,
 ):
     packages, publish, _ = index
-    monkeypatch.setattr("platform.system", lambda: system)
-    monkeypatch.setattr("platform.machine", lambda: machine)
     # Exercise uv resolution without building the metadata-only source archives.
     monkeypatch.setattr(packages, "restore_environment", AsyncMock())
     packages.settings.find_links.append(str(tmp_path))
@@ -260,7 +259,11 @@ async def test_only_intel_fastmcp_worker_needs_a_caio_wheel(
         distribution, version, plugin="fixture", requires=["aiofile", "source-only"]
     )
     artifact = await packages.capture(f"pypi:{distribution}=={version}")
-    environment = await packages.environment([artifact], extra=extra)
+    # Simulate the worker target without changing packaging's native wheel tags.
+    with patch("toolframe_core.packages.platform", wraps=platform) as target:
+        target.system.return_value = system
+        target.machine.return_value = machine
+        environment = await packages.environment([artifact], extra=extra)
     locked = {p["name"]: p for p in tomllib.loads(environment["lock"])["packages"]}
     assert locked["source-only"]["sdist"]
     assert locked["aiofile"]["version"] == ("3.13.0" if wheel_only else "3.14.0")
