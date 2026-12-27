@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import os
+import platform
 import shutil
 import socket
 import subprocess
@@ -15,7 +16,11 @@ from pathlib import Path
 import httpx
 import tomlkit
 from ci.selection import checked_record, file_hash, record
+from ci.service_errors import service_error_code
 from verification_workspace import create_workspace, managed_verification
+
+PREVIOUS_HEALTH_TTL = 30
+PREVIOUS_HEALTH_INTERVAL = 10
 
 
 def locked_sdk(packages):
@@ -27,9 +32,9 @@ def locked_sdk(packages):
     return sdk["version"], source
 
 
-def sdk_index(directory, wheels):
-    """Expose exact historical and candidate SDK files for this upgrade only."""
-    project = directory / "toolframe-sdk"
+def index_wheels(directory, name, wheels):
+    """Expose exact wheel URLs and hashes for this upgrade only."""
+    project = directory / name
     project.mkdir(parents=True)
     links = []
     for wheel in wheels:
@@ -37,6 +42,28 @@ def sdk_index(directory, wheels):
         links.append(f'<a href="{url}">{html.escape(wheel["filename"])}</a>')
     (project / "index.html").write_text("<!doctype html>\n" + "\n".join(links) + "\n")
     return directory.as_uri()
+
+
+def previous_worker_env(env, directory, sdk):
+    index = index_wheels(directory, "toolframe-sdk", [sdk])
+    if platform.system() == "Darwin" and platform.machine() == "x86_64":
+        # Core 0.8.0 cannot pass --only-binary caio to its FastMCP resolver.
+        # Offer the compatible PyPI wheel so uv can backtrack through aiofile
+        # without compiling Rust during startup. Constraints break pylock sync.
+        caio = record(
+            {
+                "url": (
+                    "https://files.pythonhosted.org/packages/07/89/"
+                    "8ac66be63f2996ed79d1e22f12ebe36711bcf1c25347b8d7a44d0287244c/"
+                    "caio-0.13.0-py3-none-any.whl"
+                ),
+                "hashes": {
+                    "sha256": "8ec40931468f9d88a70f24088e0600eee709d0f8463099081eafcc1983358bf7"
+                },
+            }
+        )
+        index_wheels(directory, "caio", [caio])
+    return {**env, "UV_INDEX": index, "UV_INDEX_STRATEGY": "first-index"}
 
 
 def entry_register_environment(home, candidate, active_id, expected=None):
@@ -92,6 +119,128 @@ def entry_register_candidate(home):
     return json.loads((home / "toolframe.lock").read_text())["plugins"][
         "entry-register"
     ]["current_candidate"]
+
+
+def previous_health_is_fresh(plugins):
+    # Core 0.8.0 records wall-clock observations during preparation. The oldest
+    # must still cover one normal probe interval when we admit the first write.
+    now = time.time()
+    earliest = now - (PREVIOUS_HEALTH_TTL - PREVIOUS_HEALTH_INTERVAL)
+    for plugin in plugins:
+        runtime = plugin.get("runtime")
+        observed = runtime.get("observed") if isinstance(runtime, dict) else None
+        if type(observed) not in (int, float) or not earliest <= observed <= now:
+            return False
+    return True
+
+
+def wait_for_startup(process, label, count, get):
+    deadline = time.monotonic() + 120
+    progress = "status unavailable"
+    while True:
+        if process.poll() is not None:
+            raise RuntimeError(f"{label} Core exited during startup")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            status = get("status", timeout=min(30, remaining))
+        except httpx.HTTPError:
+            progress = "status unavailable"
+        else:
+            operations = status["operations"]
+            # The journal is newest first and survives the executable upgrade.
+            startup = next(
+                (
+                    op
+                    for op in operations
+                    if op["kind"] == "apply" and op["request"].get("startup")
+                ),
+                {},
+            )
+            healthy = sum(bool(row["healthy"]) for row in status["plugins"])
+            pending = sum(op["status"] in ("queued", "running") for op in operations)
+            phase = startup.get("phase")
+            if phase not in (
+                "capture_validate",
+                "preflight",
+                "prepare_resources",
+                "activating",
+                "publishing",
+                "complete",
+            ):
+                phase = "unknown"
+            progress = f"phase={phase}, healthy={healthy}/{count}, pending={pending}"
+            state = startup.get("status")
+            if state in ("failed", "failed_recovered", "cancelled"):
+                # The management endpoint stays live after a failed apply.
+                # Error text and details can include credentials or command output.
+                code = (startup.get("error") or {}).get("code")
+                if code not in (
+                    "package_command_failed",
+                    "operation_failed",
+                    "health_failed",
+                    "activation_failed",
+                ):
+                    code = "unknown"
+                raise RuntimeError(f"{label} startup {state} (code={code}, {progress})")
+            if state == "succeeded" and healthy == count and not pending:
+                if label == "previous" and not previous_health_is_fresh(
+                    status["plugins"]
+                ):
+                    progress += ", observations=stale"
+                else:
+                    # HTTP timeouts bound individual I/O phases, not the whole request.
+                    if time.monotonic() >= deadline:
+                        break
+                    return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.2, remaining))
+    raise TimeoutError(f"{label} startup timed out ({progress})")
+
+
+def entry_request(client, stage):
+    if stage == "previous":
+        prefix, operation = "/_toolframe/v1/services", "create_entry"
+        data = {"label": "Retained upgrade row", "value": 42}
+    elif stage == "upgraded":
+        prefix, operation = "/api", "list_entries"
+        data = {}
+    else:
+        raise ValueError("Unknown Entry Register stage")
+    path = f"{prefix}/entry-register/entry-register.entries/{operation}"
+    try:
+        response = client.post(path, json=data)
+    except httpx.HTTPError:
+        status = code = "unknown"
+    else:
+        status = response.status_code
+        if type(status) is int and 200 <= status < 300:
+            return response
+        if type(status) is not int or not 400 <= status <= 599:
+            status = "unknown"
+        code = service_error_code(response.content) if status == 503 else "unknown"
+    # Keep request URLs, reason phrases and plugin-controlled text out of CI.
+    raise RuntimeError(
+        f"Entry Register {stage} {operation} failed with HTTP {status} (code={code})"
+    )
+
+
+def save_previous_entry(client, home, original, expected_sdk):
+    # Write before filesystem reads and the installed-SDK subprocess can age the
+    # observations we just checked. Verify the original environment before disable.
+    entry_request(client, "previous")
+    package = entry_register_candidate(home)
+    environment = entry_register_environment(
+        home, package, original["active_status"]["environment"]
+    )
+    if (environment["sdk_version"], environment["sdk_wheel_sha256"]) != expected_sdk:
+        raise ValueError(
+            "The old worker did not install the SDK from its host's release"
+        )
+    return package, environment
 
 
 @managed_verification
@@ -152,9 +301,8 @@ def main():
     ):
         raise ValueError("Expected the published Toolframe 0.8.0 baseline")
     baseline_version, baseline_wheel = locked_sdk(host_packages)
-    previous_env.update(
-        UV_INDEX=sdk_index(directory / "previous-index", [baseline_wheel]),
-        UV_INDEX_STRATEGY="first-index",
+    previous_env = previous_worker_env(
+        previous_env, directory / "previous-index", baseline_wheel
     )
     if args.wheelhouse:
         (candidate_sdk,) = args.wheelhouse.resolve().glob("toolframe_sdk-*.whl")
@@ -172,7 +320,9 @@ def main():
             raise ValueError(
                 "Candidate SDK conflicts with the original published wheel"
             )
-        upgrade_index = sdk_index(directory / "upgrade-index", wheels)
+        upgrade_index = index_wheels(
+            directory / "upgrade-index", "toolframe-sdk", wheels
+        )
         candidate_env.update(
             UV_INDEX=" ".join(
                 filter(None, [upgrade_index, candidate_env.get("UV_INDEX")])
@@ -192,8 +342,8 @@ def main():
         base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30
     )
 
-    def get(path):
-        response = client.get("/_toolframe/v1/" + path)
+    def get(path, **options):
+        response = client.get("/_toolframe/v1/" + path, **options)
         response.raise_for_status()
         return response.json()
 
@@ -249,22 +399,8 @@ def main():
             stderr=subprocess.STDOUT,
         )
         try:
-            deadline = time.monotonic() + 120
-            while time.monotonic() < deadline:
-                assert process.poll() is None, f"Core exited: {log.name}"
-                try:
-                    status = get("status")
-                    if sum(
-                        bool(row["healthy"]) for row in status["plugins"]
-                    ) == count and not any(
-                        op["status"] in {"queued", "running"}
-                        for op in status["operations"]
-                    ):
-                        return process, log, status
-                except httpx.HTTPError:
-                    pass
-                time.sleep(0.2)
-            raise TimeoutError(f"Startup: {log.name}")
+            status = wait_for_startup(process, label, count, get)
+            return process, log, status
         except BaseException:
             stop(process, log)
             raise
@@ -290,23 +426,10 @@ def main():
     process, log, status = start(old, "previous", 7)
     try:
         original = row(status)
-        original_package = entry_register_candidate(home)
-        original_environment = entry_register_environment(
-            home, original_package, original["active_status"]["environment"]
+        original_package, original_environment = save_previous_entry(
+            client, home, original, (baseline_version, baseline_wheel["sha256"])
         )
-        if (
-            original_environment["sdk_version"],
-            original_environment["sdk_wheel_sha256"],
-        ) != (baseline_version, baseline_wheel["sha256"]):
-            raise ValueError(
-                "The old worker did not install the SDK from its host's release"
-            )
         report["original_environment"] = original_environment
-        response = client.post(
-            "/_toolframe/v1/services/entry-register/entry-register.entries/create_entry",
-            json={"label": "Retained upgrade row", "value": 42},
-        )
-        response.raise_for_status()
         reviewed("disable")
         assert not row(get("status"))["desired"]["enabled"]
         record(
@@ -345,11 +468,7 @@ def main():
         assert (
             current["active_status"]["version"] == original["active_status"]["version"]
         )
-        response = client.post(
-            "/api/entry-register/entry-register.entries/list_entries", json={}
-        )
-        response.raise_for_status()
-        entries = response.json()
+        entries = entry_request(client, "upgraded").json()
         assert entries["count"] == 1 and entries["entries"][0]["value"] == 42
         final = tomlkit.parse((home / "toolframe.toml").read_text())
         assert (

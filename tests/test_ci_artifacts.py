@@ -12,6 +12,7 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 import yaml
@@ -62,6 +63,101 @@ def write(path, value):
     if isinstance(value, dict):
         value = json.dumps(value).encode()
     path.write_bytes(value)
+
+
+def python_reports(directory, selection, packages):
+    inputs = directory.parent / "inputs"
+    candidate = inputs / "candidate-python-dist"
+    shutil.copytree(selection, inputs / "dependency-selection")
+    shutil.copytree(directory / "python-dist", candidate)
+    shared = {
+        "passed": True,
+        "core_commit": PR_SOURCE["commit"],
+        "core_dirty": False,
+        "selection_sha256": artifacts.selection_hash(selection),
+        "core_sha256": digest(b"toolframe_core-1.2.3-py3-none-any.whl"),
+        "core_sdist_sha256": digest(b"toolframe_core-1.2.3.tar.gz"),
+        "dependencies": packages,
+    }
+    deferred = "tests/test_core_state.py::test_journal_contract_and_restart[postgresql]"
+    nodes = {
+        "mcp": ["tests/test_mcp_auth.py::test_login"],
+        "host": ["tests/test_auth.py::test_login"],
+        "distribution": [
+            deferred,
+            "tests/test_core_state.py::test_journal_contract_and_restart[sqlite]",
+            "tests/test_process.py::test_integration",
+            "tests/test_storage_bindings.py::test_integration",
+            "tests/test_mixed_storage.py::test_integration",
+        ],
+    }
+    for group, selected in nodes.items():
+        path = inputs / f"python-group-{group}"
+        files = (
+            {
+                f"python-dist/{file.name}": digest(file.read_bytes())
+                for file in candidate.iterdir()
+            }
+            if group == "distribution"
+            else {}
+        )
+        write(
+            path / "validation.json",
+            {**shared, "checks": "python", "group": group, "artifacts": files},
+        )
+        write(path / "workspace.txt", group.encode())
+        phases = {
+            node: ["setup:skipped", "teardown:passed"]
+            if node == deferred
+            else ["setup:passed", "call:passed", "teardown:passed"]
+            for node in selected
+        }
+        write(
+            path / "nodes.json",
+            {
+                "group": group,
+                "exitstatus": 0,
+                "collection_errors": [],
+                "collected": list(itertools.chain.from_iterable(nodes.values())),
+                "executed": selected,
+                "phases": phases,
+            },
+        )
+        xml = ET.Element("testsuites")
+        suite = ET.SubElement(
+            xml,
+            "testsuite",
+            tests=str(len(selected)),
+            errors="0",
+            failures="0",
+            skipped="0",
+            time="2.500",
+        )
+        for node in selected:
+            case = ET.SubElement(suite, "testcase", name=node.split("::")[1])
+            ET.SubElement(
+                ET.SubElement(case, "properties"), "property", name="nodeid", value=node
+            )
+        if deferred in selected:
+            write(
+                directory / "postgres-validation/validation.json",
+                {**shared, "checks": "postgres"},
+            )
+            write(directory / "postgres-validation/pytest.xml", ET.tostring(xml))
+            suite.set("skipped", "1")
+            ET.SubElement(
+                suite[selected.index(deferred)],
+                "skipped",
+                type="pytest.skip",
+                message="Set TOOLFRAME_CORE_TEST_ADMIN_DSN for PostgreSQL integration",
+            )
+        write(path / "pytest.xml", ET.tostring(xml))
+    artifacts.merge_python(
+        inputs,
+        directory / "python-validation",
+        IDENTITY["version"],
+        PR_SOURCE["commit"],
+    )
 
 
 @pytest.fixture
@@ -119,22 +215,7 @@ def bundle(tmp_path):
         "toolframe_core-1.2.3.tar.gz",
     ):
         write(directory / "python-dist" / filename, filename.encode())
-    for kind in ("python", "postgres"):
-        write(
-            directory / f"{kind}-validation/validation.json",
-            {
-                "passed": True,
-                "checks": kind,
-                "core_commit": PR_SOURCE["commit"],
-                "core_dirty": False,
-                "selection_sha256": selection_sha256,
-                "core_sha256": digest(b"toolframe_core-1.2.3-py3-none-any.whl"),
-            },
-        )
-    write(
-        directory / "postgres-validation/pytest.xml",
-        b'<testsuite><testcase name="integration"/></testsuite>',
-    )
+    python_reports(directory, selection, packages)
     old_worker = {
         "id": digest(b"old environment"),
         "pylock_sha256": digest(b"old lockfile"),
@@ -189,6 +270,22 @@ def bundle(tmp_path):
                     "retained_environment": old_worker,
                 },
             )
+    write(
+        directory / "launcher-evidence-aarch64-apple-darwin/macos.json",
+        {
+            "checks": "macos",
+            "platform": "Darwin",
+            "architecture": "arm64",
+            "macos_version": "15.0",
+            "python": artifacts.macos_checks.PYTHON,
+            "passed": True,
+            "core_commit": PR_SOURCE["commit"],
+            "core_dirty": False,
+            "core_sha256": wheels[core_wheel],
+            "selection_sha256": selection_sha256,
+            "nodeids": list(artifacts.macos_checks.MACOS_NODEIDS),
+        },
+    )
     artifacts.seal(directory, PR_SOURCE, IDENTITY)
     return directory
 
@@ -304,6 +401,241 @@ def test_pr_main_release_preserves_every_tested_byte(bundle, tmp_path):
     assert (output / f"toolframe-1.2.3-{target}.tar.gz").exists()
 
 
+def test_python_summary_preserves_each_exact_case_and_combines_suite_totals(bundle):
+    root = bundle / "python-validation"
+    summary = artifacts.read_json(root / "validation.json")
+    xml = ET.parse(root / "pytest.xml").getroot()
+    assert xml.attrib == {
+        "tests": "7",
+        "skipped": "1",
+        "failures": "0",
+        "errors": "0",
+        "time": "7.500",
+    }
+    assert summary["tests"] == 7
+    assert len(summary["skipped"]) == 1
+    postgres = ET.parse(bundle / "postgres-validation/pytest.xml")
+    assert summary["postgres_nodes"] == sorted(
+        artifacts.junit_nodeid(case) for case in postgres.findall(".//testcase")
+    )
+    assert set(summary["groups"]) == set(artifacts.GROUPS)
+    for suite, group in zip(xml, artifacts.GROUPS, strict=True):
+        raw = root / f"python-group-{group}"
+        assert suite.get("name") == f"pytest-{group}"
+        case = ET.parse(raw / "pytest.xml").find(".//testcase")
+        assert ET.tostring(suite.find("testcase")) == ET.tostring(case)
+        assert summary["groups"][group]["sha256"] == {
+            file.name: digest(file.read_bytes()) for file in raw.iterdir()
+        }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing-group",
+        "extra-group",
+        "missing-report",
+        "missing-xml",
+        "missing-nodes",
+        "collection",
+        "overlap",
+        "failed",
+        "wrong-group",
+        "dirty",
+        "head",
+        "selection",
+        "dependencies",
+        "wheel",
+        "sdist",
+        "package-checks",
+        "candidate-wheel",
+        "candidate-sdist",
+        "candidate-selection",
+    ],
+)
+def test_inconsistent_matrix_cannot_produce_a_python_summary(bundle, tmp_path, change):
+    inputs = tmp_path / "inputs"
+    group = inputs / "python-group-host"
+    package = inputs / "python-group-distribution"
+    if change == "missing-group":
+        shutil.rmtree(group)
+    elif change == "extra-group":
+        shutil.copytree(group, inputs / "python-group-extra")
+    elif change.startswith("missing-"):
+        filename = {
+            "missing-report": "validation.json",
+            "missing-xml": "pytest.xml",
+            "missing-nodes": "nodes.json",
+        }[change]
+        (group / filename).unlink()
+    elif change in ("collection", "overlap"):
+        path = group / "nodes.json"
+        data = artifacts.read_json(path)
+        if change == "collection":
+            data["collected"].append("tests/test_omitted.py::test_new")
+        else:
+            data["executed"].append(data["collected"][0])
+        write(path, data)
+    elif change.startswith("candidate-"):
+        if change == "candidate-selection":
+            path = inputs / "dependency-selection/selection.json"
+            path.write_text(path.read_text() + "\n")
+        else:
+            pattern = "*.whl" if change == "candidate-wheel" else "*.tar.gz"
+            next((inputs / "candidate-python-dist").glob(pattern)).write_bytes(b"other")
+    else:
+        path = (package if change == "package-checks" else group) / "validation.json"
+        data = artifacts.read_json(path)
+        key, value = {
+            "failed": ("passed", False),
+            "wrong-group": ("group", "mcp"),
+            "dirty": ("core_dirty", True),
+            "head": ("core_commit", MAIN_SOURCE["commit"]),
+            "selection": ("selection_sha256", digest(b"other")),
+            "dependencies": ("dependencies", {}),
+            "wheel": ("core_sha256", digest(b"other")),
+            "sdist": ("core_sdist_sha256", digest(b"other")),
+            "package-checks": ("artifacts", {}),
+        }[change]
+        data[key] = value
+        write(path, data)
+    output = tmp_path / "merged"
+    with pytest.raises((ValueError, OSError)):
+        artifacts.merge_python(inputs, output, IDENTITY["version"], PR_SOURCE["commit"])
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "summary",
+        "junit",
+        "omitted",
+        "group",
+        "sdist",
+        "postgres-node",
+        "postgres-sdist",
+    ],
+)
+def test_seal_and_verify_recompute_python_evidence_even_with_updated_hashes(
+    bundle, change
+):
+    root = bundle / "python-validation"
+    if change == "summary":
+        path = root / "validation.json"
+        write(path, {**artifacts.read_json(path), "tests": 0})
+    elif change == "junit":
+        (root / "pytest.xml").write_text("<testsuites/>")
+    elif change == "omitted":
+        (root / "python-group-host/nodes.json").unlink()
+    elif change == "group":
+        path = root / "python-group-host/validation.json"
+        write(path, {**artifacts.read_json(path), "core_commit": MAIN_SOURCE["commit"]})
+    elif change == "sdist":
+        next((bundle / "python-dist").glob("*.tar.gz")).write_bytes(b"other")
+    elif change == "postgres-node":
+        path = bundle / "postgres-validation/pytest.xml"
+        xml = ET.parse(path)
+        xml.find(".//property").set("value", "tests/test_other.py::test_other")
+        xml.write(path)
+    else:
+        path = bundle / "postgres-validation/validation.json"
+        write(
+            path, {**artifacts.read_json(path), "core_sdist_sha256": digest(b"other")}
+        )
+    with pytest.raises((ValueError, OSError)):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+    path = bundle / artifacts.MANIFEST
+    write(path, {**artifacts.read_json(path), "files": artifacts.inventory(bundle)})
+    with pytest.raises((ValueError, OSError)):
+        artifacts.verify(bundle, IDENTITY)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing-nondeferred",
+        "deferred-only",
+        "extra",
+        "duplicate",
+        "replacement",
+        "tests",
+        "failures",
+        "errors",
+        "skipped",
+        "missing-total",
+        "extra-suite",
+        "root-total",
+        "nested-case",
+        "failure",
+        "error",
+        "skip",
+    ],
+)
+def test_postgres_report_requires_the_entire_selection_and_correct_totals(
+    bundle, tmp_path, change
+):
+    path = bundle / "postgres-validation/pytest.xml"
+    xml = ET.parse(path)
+    suite = xml.getroot()[0]
+    if change == "missing-nondeferred":
+        suite.remove(suite[2])
+    elif change == "deferred-only":
+        del suite[1:]
+    elif change == "duplicate":
+        suite.append(suite[2])
+    elif change in ("extra", "replacement"):
+        if change == "extra":
+            suite.append(ET.fromstring(ET.tostring(suite[2])))
+        suite[-1].find(".//property").set("value", "tests/test_process.py::test_other")
+    elif change == "extra-suite":
+        ET.SubElement(xml.getroot(), "testsuite", tests="0")
+    elif change == "root-total":
+        xml.getroot().set("tests", "0")
+    elif change == "nested-case":
+        ET.SubElement(suite[0], "testcase", name="unexpected")
+    elif change in ("failure", "error", "skip"):
+        ET.SubElement(suite[2], "skipped" if change == "skip" else change)
+    suite.set("tests", str(len(suite)))
+    if change in ("tests", "failures", "errors", "skipped"):
+        suite.set(change, "1")
+    elif change == "missing-total":
+        del suite.attrib["errors"]
+    xml.write(path)
+
+    # Rehash the corrupt report so verification must check its contents too.
+    manifest = bundle / artifacts.MANIFEST
+    write(
+        manifest,
+        {**artifacts.read_json(manifest), "files": artifacts.inventory(bundle)},
+    )
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        artifacts.verify(bundle, IDENTITY)
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        artifacts.reuse(
+            GitHubFixture(bundle),
+            "main",
+            tmp_path / "main",
+            MAIN_SOURCE,
+            IDENTITY,
+            bundle / "dependency-selection",
+        )
+    assert not (tmp_path / "main").exists()
+
+
+def test_python_skips_must_be_in_the_postgres_selection(bundle, tmp_path, monkeypatch):
+    monkeypatch.setattr(artifacts, "POSTGRES_TEST_FILES", ("tests/test_process.py",))
+    with pytest.raises(ValueError, match="outside the PostgreSQL selection"):
+        artifacts.merge_python(
+            tmp_path / "inputs",
+            tmp_path / "merged",
+            IDENTITY["version"],
+            PR_SOURCE["commit"],
+        )
+
+
 def test_new_pypi_release_prevents_main_reuse(bundle, tmp_path):
     selection = tmp_path / "today"
     write(selection / "selection.json", {"wheel": digest(b"new selected wheel")})
@@ -398,6 +730,53 @@ def test_release_retry_without_a_receipt_distinguishes_unstarted_and_lost_snapsh
     api.artifact.update(name="release-selection", expired=True)
     with pytest.raises(ValueError, match="unavailable"):
         artifacts.restore_release_receipt(api, RELEASE_SOURCE, output)
+
+
+def test_launcher_runs_macos_checks_on_the_native_arm_candidate():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/launcher.yml").read_text())
+    steps = workflow["jobs"]["launcher"]["steps"]
+    (check,) = [s for s in steps if "check-macos.py" in s.get("run", "")]
+    assert check["if"] == "matrix.target == 'aarch64-apple-darwin'"
+    assert not check.get("continue-on-error")
+    assert check["run"].split() == [
+        "python",
+        "scripts/ci/check-macos.py",
+        "--selection",
+        "build/dependency-selection",
+        "--core-dist",
+        "build/core-dist",
+        "--output",
+        "build/launcher-dist/macos.json",
+    ]
+    evidence = next(
+        s
+        for s in steps
+        if s.get("with", {}).get("name", "").startswith("launcher-evidence-")
+    )
+    assert steps.index(check) < steps.index(evidence)
+    assert "build/launcher-dist/*.json" in evidence["with"]["path"]
+
+
+@pytest.mark.parametrize("change", ["missing", "incomplete", "different_commit"])
+def test_macos_proof_is_required_for_sealing_and_reuse(bundle, change):
+    path = bundle / "launcher-evidence-aarch64-apple-darwin/macos.json"
+    evidence = json.loads(path.read_text())
+    if change == "missing":
+        path.unlink()
+    else:
+        if change == "different_commit":
+            evidence["core_commit"] = MAIN_SOURCE["commit"]
+        else:
+            evidence["nodeids"].pop()
+        write(path, evidence)
+    with pytest.raises(ValueError, match="macOS"):
+        artifacts.seal(bundle, PR_SOURCE, IDENTITY)
+    # A self-consistent file inventory alone must never authorize promotion.
+    manifest = json.loads((bundle / "candidate.json").read_text())
+    manifest["files"] = artifacts.inventory(bundle)
+    write(bundle / "candidate.json", manifest)
+    with pytest.raises(ValueError, match="macOS"):
+        artifacts.verify(bundle, IDENTITY)
 
 
 @pytest.mark.parametrize("job", ["python", "postgres", *artifacts.TARGETS])
@@ -836,10 +1215,71 @@ def test_lookup_error_requires_full_validation(tmp_path, monkeypatch):
     assert (tmp_path / "output").read_text() == "reused=false\n"
 
 
+def test_python_validation_uses_ubuntu_and_the_shared_candidate():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text())
+    python = workflow["jobs"]["python"]
+    assert python["runs-on"] == "ubuntu-24.04"
+    assert python["needs"] == "reuse"
+    downloads = {
+        step["with"]["name"]: step["with"]["path"]
+        for step in python["steps"]
+        if step.get("uses", "").startswith("actions/download-artifact@")
+    }
+    assert downloads == {
+        "dependency-selection": "build/dependency-selection/",
+        "candidate-python-dist": "build/core-dist/",
+    }
+    (command,) = [
+        step["run"] for step in python["steps"] if "validate.py" in step.get("run", "")
+    ]
+    assert "--checks python --skip-lint" in command
+    assert (
+        "--selection build/dependency-selection --core-dist build/core-dist" in command
+    )
+    assert "--group ${{ matrix.group }}" in command
+    assert any(
+        "apt-get install -y lsof" in step.get("run", "")
+        and step.get("if") == "matrix.group == 'distribution'"
+        for step in python["steps"]
+    )
+
+
+def test_only_the_complete_matrix_can_emit_python_distributions_and_evidence():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text())["jobs"]
+    python = jobs["python"]
+    assert python["strategy"] == {
+        "fail-fast": False,
+        "matrix": {"group": list(artifacts.GROUPS)},
+    }
+    (upload,) = [
+        step for step in python["steps"] if "upload-artifact@" in step.get("uses", "")
+    ]
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == "python-group-${{ matrix.group }}"
+    assert "*.json" in upload["with"]["path"] and "*.xml" in upload["with"]["path"]
+    summary = jobs["python-summary"]
+    assert set(summary["needs"]) == {"reuse", "python"}
+    assert "needs.python.result == 'success'" in summary["if"]
+    assert "merge-python" in summary["steps"][-3]["run"]
+    assert [step["with"]["name"] for step in summary["steps"][-2:]] == [
+        "python-dist",
+        "python-validation",
+    ]
+    for job in ("bundle", "result"):
+        assert {"python", "python-summary"} <= set(jobs[job]["needs"])
+    assert "needs.python-summary.result == 'success'" in jobs["bundle"]["if"]
+
+
 def test_validation_gate_rejects_all_incomplete_outcomes():
     workflow = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text())
     script = workflow["jobs"]["result"]["steps"][0]["run"]
-    keys = ("PYTHON_RESULT", "POSTGRES_RESULT", "LAUNCHER_RESULT", "BUNDLE_RESULT")
+    keys = (
+        "PYTHON_RESULT",
+        "PYTHON_SUMMARY_RESULT",
+        "POSTGRES_RESULT",
+        "LAUNCHER_RESULT",
+        "BUNDLE_RESULT",
+    )
     values = ("success", "failure", "cancelled", "skipped")
     # Each individual prerequisite must reject failure/cancellation/skipping on
     # a fresh path, and a reused path must not conceal a failed build either.

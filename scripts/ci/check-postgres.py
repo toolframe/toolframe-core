@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from artifacts import check_postgres_report
+from artifacts import POSTGRES_TEST_FILES, check_postgres_report
 
 
 def main():
@@ -36,10 +36,7 @@ def main():
             "-q",
             "--tb=short",
             f"--junitxml={args.junitxml}",
-            "tests/test_core_state.py",
-            "tests/test_process.py",
-            "tests/test_storage_bindings.py",
-            "tests/test_mixed_storage.py",
+            *POSTGRES_TEST_FILES,
         ],
         check=False,
     )

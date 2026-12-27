@@ -17,7 +17,16 @@ from urllib.parse import urlencode
 from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from ci.selection import HOST, inputs, package_name, recipe_requirements, verify_files
+from ci import macos_checks
+from ci.python_groups import GROUPS, check_group, junit_nodeid, unique_nodes
+from ci.selection import (
+    HOST,
+    file_hash,
+    inputs,
+    package_name,
+    recipe_requirements,
+    verify_files,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = "validated-release"
@@ -29,6 +38,13 @@ TARGETS = {
     "x86_64-unknown-linux-gnu": "manylinux_2_28_x86_64",
 }
 MAX_BYTES = 512 * 1024 * 1024
+PYTHON_REPORTS = ("validation.json", "nodes.json", "pytest.xml", "workspace.txt")
+POSTGRES_TEST_FILES = (
+    "tests/test_core_state.py",
+    "tests/test_process.py",
+    "tests/test_storage_bindings.py",
+    "tests/test_mixed_storage.py",
+)
 
 
 def read_json(path):
@@ -96,13 +112,19 @@ def inventory(directory):
     return files
 
 
-def check_postgres_report(path):
+def check_postgres_report(path, required=None):
     if not path.is_file():
         raise ValueError("Missing PostgreSQL integration test report")
     try:
-        cases = ElementTree.parse(path).findall(".//testcase")
+        root = ElementTree.parse(path).getroot()
     except ElementTree.ParseError as error:
         raise ValueError("Invalid PostgreSQL integration test report") from error
+    if root.tag != "testsuites" or len(root) != 1 or root[0].tag != "testsuite":
+        raise ValueError("Expected one PostgreSQL pytest suite")
+    suite = root[0]
+    cases = suite.findall("testcase")
+    if suite.find(".//testsuite") is not None or suite.findall(".//testcase") != cases:
+        raise ValueError("Unexpected nested PostgreSQL test results")
     if not cases:
         raise ValueError("PostgreSQL integration did not run any tests")
     for outcome in ("skipped", "failure", "error"):
@@ -115,10 +137,135 @@ def check_postgres_report(path):
             raise ValueError(
                 f"PostgreSQL integration reported {outcome}: {', '.join(names)}"
             )
+    totals = {"tests": str(len(cases)), "failures": "0", "errors": "0", "skipped": "0"}
+    if any(
+        suite.get(key) != value or root.get(key, value) != value
+        for key, value in totals.items()
+    ):
+        raise ValueError("Invalid PostgreSQL JUnit totals")
+    if required is not None:
+        executed = unique_nodes([junit_nodeid(case) for case in cases], "PostgreSQL")
+        expected = set(required)
+        if executed != expected:
+            raise ValueError(
+                f"PostgreSQL test selection differs: missing {sorted(expected - executed)}, "
+                f"unexpected {sorted(executed - expected)}"
+            )
 
 
 def selection_hash(directory):
     return hashlib.sha256((directory / "selection.json").read_bytes()).hexdigest()
+
+
+def python_inputs(distribution, selection, version, commit):
+    wheel = f"toolframe_core-{version}-py3-none-any.whl"
+    sdist = f"toolframe_core-{version}.tar.gz"
+    if {path.name for path in distribution.iterdir()} != {wheel, sdist}:
+        raise ValueError("Core distribution set or version does not match")
+    hashes = inventory(distribution)
+    return {
+        "core_commit": commit,
+        "core_sha256": hashes[wheel]["sha256"],
+        "core_sdist_sha256": hashes[sdist]["sha256"],
+        "selection_sha256": selection_hash(selection),
+        "dependencies": verify_files(selection)["packages"],
+    }
+
+
+def python_summary(directory, candidate, version):
+    """Recompute the same proof on aggregation, sealing and every promotion."""
+    if {path.name for path in directory.glob("python-group-*")} != {
+        f"python-group-{group}" for group in GROUPS
+    }:
+        raise ValueError("Missing or unexpected Python groups")
+    artifacts = {
+        f"python-dist/toolframe_core-{version}-py3-none-any.whl": candidate[
+            "core_sha256"
+        ],
+        f"python-dist/toolframe_core-{version}.tar.gz": candidate["core_sdist_sha256"],
+    }
+    collection = None
+    covered, skipped = set(), set()
+    groups = {}
+    junit = ElementTree.Element("testsuites")
+    for group in GROUPS:
+        path = directory / f"python-group-{group}"
+        report = read_json(path / "validation.json")
+        if (
+            report.get("passed") is not True
+            or report.get("core_dirty") is not False
+            or report.get("checks") != "python"
+            or report.get("group") != group
+            or report.get("artifacts") != (artifacts if group == "distribution" else {})
+            or any(report.get(key) != value for key, value in candidate.items())
+        ):
+            raise ValueError(
+                f"Missing successful Python validation of this candidate: {group}"
+            )
+        collected, executed, deferred, suite = check_group(path, group)
+        if collection is None:
+            collection = collected
+        if collected != collection or covered.intersection(executed):
+            raise ValueError(
+                f"Inconsistent Python collection or overlapping tests: {group}"
+            )
+        covered.update(executed)
+        skipped.update(deferred)
+        suite.set("name", f"pytest-{group}")
+        junit.append(suite)
+        groups[group] = {
+            "tests": len(executed),
+            "skipped": len(deferred),
+            "seconds": float(suite.get("time")),
+            "sha256": {name: file_hash(path / name) for name in PYTHON_REPORTS},
+        }
+    if covered != collection:
+        raise ValueError("Python execution does not cover full collection")
+    postgres_nodes = {
+        node for node in collection if node.partition("::")[0] in POSTGRES_TEST_FILES
+    }
+    if missing := skipped - postgres_nodes:
+        raise ValueError(
+            f"Skipped tests outside the PostgreSQL selection: {sorted(missing)}"
+        )
+    seconds = sum(item["seconds"] for item in groups.values())
+    junit.attrib.update(
+        tests=str(len(covered)),
+        skipped=str(len(skipped)),
+        failures="0",
+        errors="0",
+        time=f"{seconds:.3f}",
+    )
+    summary = {
+        **candidate,
+        "checks": "python",
+        "core_dirty": False,
+        "passed": True,
+        "artifacts": artifacts,
+        "groups": groups,
+        "tests": len(covered),
+        "skipped": sorted(skipped),
+        "postgres_nodes": sorted(postgres_nodes),
+    }
+    return summary, ElementTree.tostring(junit, encoding="utf-8", xml_declaration=True)
+
+
+def merge_python(directory, output, version, commit):
+    candidate = python_inputs(
+        directory / "candidate-python-dist",
+        directory / "dependency-selection",
+        version,
+        commit,
+    )
+    summary, junit = python_summary(directory, candidate, version)
+    output.mkdir(parents=True, exist_ok=False)
+    for group in GROUPS:
+        name = f"python-group-{group}"
+        (output / name).mkdir()
+        for filename in PYTHON_REPORTS:
+            shutil.copyfile(directory / name / filename, output / name / filename)
+    (output / "pytest.xml").write_bytes(junit)
+    write_json(output / "validation.json", summary)
 
 
 def check_layout(directory, version, build_source):
@@ -137,8 +284,11 @@ def check_layout(directory, version, build_source):
     if actual != expected or any(not (directory / name).is_dir() for name in expected):
         raise ValueError("Incomplete or unexpected validation artifact groups")
     selection = directory / "dependency-selection"
-    selection_digest = selection_hash(selection)
-    packages = verify_files(selection)["packages"]
+    candidate = python_inputs(
+        directory / "python-dist", selection, version, build_source["commit"]
+    )
+    selection_digest = candidate["selection_sha256"]
+    packages = candidate["dependencies"]
     selected_wheels = {
         package["wheel"]["filename"]: package["wheel"]["sha256"]
         for package in packages.values()
@@ -150,14 +300,8 @@ def check_layout(directory, version, build_source):
             selection, packages, template, enabled_only=True
         ).items()
     }
-    core_files = {path.name for path in (directory / "python-dist").iterdir()}
-    if core_files != {
-        f"toolframe_core-{version}-py3-none-any.whl",
-        f"toolframe_core-{version}.tar.gz",
-    }:
-        raise ValueError("Core distribution set or version does not match")
     core_wheel = f"toolframe_core-{version}-py3-none-any.whl"
-    core_digest = inventory(directory / "python-dist")[core_wheel]["sha256"]
+    core_digest = candidate["core_sha256"]
     selected_wheels[core_wheel] = core_digest
     allowed_hashes = {
         name: package["wheel"]["sha256"] for name, package in packages.items()
@@ -170,6 +314,8 @@ def check_layout(directory, version, build_source):
             raise ValueError(f"Missing successful {kind} validation")
         if report.get("core_sha256") != core_digest:
             raise ValueError(f"{kind} evidence used another candidate Core wheel")
+        if report.get("core_sdist_sha256") != candidate["core_sdist_sha256"]:
+            raise ValueError(f"{kind} evidence used another candidate Core sdist")
         if report.get("selection_sha256") != selection_digest:
             raise ValueError(f"{kind} evidence used different dependency selection")
         if (
@@ -177,7 +323,16 @@ def check_layout(directory, version, build_source):
             or report.get("core_dirty") is not False
         ):
             raise ValueError(f"{kind} evidence is not for the validated clean commit")
-    check_postgres_report(directory / "postgres-validation/pytest.xml")
+    python = directory / "python-validation"
+    summary, junit = python_summary(python, candidate, version)
+    if (
+        read_json(python / "validation.json") != summary
+        or (python / "pytest.xml").read_bytes() != junit
+    ):
+        raise ValueError("Python summary or JUnit differs from group evidence")
+    check_postgres_report(
+        directory / "postgres-validation/pytest.xml", summary["postgres_nodes"]
+    )
     for target, platform_tag in TARGETS.items():
         release = directory / f"launcher-release-{target}"
         manifest = read_json(release / f"manifest-{target}.json")
@@ -231,6 +386,16 @@ def check_layout(directory, version, build_source):
             if hashes[item["filename"]]["sha256"] != item["sha256"]:
                 raise ValueError("Companion checksum mismatch")
         evidence = directory / f"launcher-evidence-{target}"
+        if target == "aarch64-apple-darwin":
+            macos = evidence / "macos.json"
+            if not macos.is_file():
+                raise ValueError("Missing macOS validation evidence")
+            macos_checks.check_macos_report(
+                read_json(macos),
+                commit=build_source["commit"],
+                core_sha256=core_digest,
+                selection_sha256=selection_digest,
+            )
         for name in ("acceptance.json", "skill.json", "retained.json"):
             if not (evidence / name).is_file():
                 raise ValueError(f"Missing installed launcher evidence: {target}")
@@ -581,6 +746,9 @@ def export(directory, output, kind, target, current, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    merge = commands.add_parser("merge-python")
+    merge.add_argument("--inputs", type=Path, required=True)
+    merge.add_argument("--output", type=Path, required=True)
     pack = commands.add_parser("seal")
     pack.add_argument("--bundle", type=Path, required=True)
     resolve = commands.add_parser("resolve")
@@ -606,7 +774,9 @@ def main():
     publish.add_argument("--target", choices=TARGETS)
     args = parser.parse_args()
     current, source = identity(), producer()
-    if args.command == "seal":
+    if args.command == "merge-python":
+        merge_python(args.inputs, args.output, current["version"], source["commit"])
+    elif args.command == "seal":
         seal(args.bundle, source, current)
     elif args.command == "restore-release-receipt":
         if (

@@ -251,6 +251,16 @@ failure. Optional degradation is distinct from required-capability readiness;
 `/healthz` reports host liveness. Historical successful validation does not certify
 current business health.
 
+Periodic health checks skip workers gated during activation. Once all workers
+acknowledge resume, Core sends a read-only health probe to each worker whose
+observation could expire before the next scheduled check. A worker that first
+becomes due while Core persists the group state also receives a probe. Each
+worker gets at most one admission probe. Before opening access, Core checks
+the entire group at the same instant. Each observation must have a full health
+interval left, or be fresh at that instant if the interval equals or exceeds
+the health TTL. A failed probe or insufficient time keeps the group closed.
+Service calls still require fresh health for every dependency.
+
 The gateway enforces access and carries trusted caller context. Credential
 ownership remains in Auth and UI ownership in Dashboard Auth. Current configuration,
 public entrances, protected access and recovery rules are defined in

@@ -455,6 +455,213 @@ async def test_descendant_survivor_blocks_replacement_until_explicit_force(
     }
 
 
+async def test_slow_activation_refreshes_dependency_before_first_service_call(
+    host, tmp_path, monkeypatch
+):
+    import time
+
+    for name, dependency in (("alpha", None), ("beta", "alpha")):
+        source = fixture_source(tmp_path, name, dependency=dependency)
+        result = await operate(host, "add", source=str(source), enable=True)
+        assert result["status"] == "succeeded", result
+
+    # Stand in for the tail of a slow activation. The dependency's original
+    # observation is still valid, but will expire before the next health cycle.
+    host.composition.runtime.health_interval = 10
+    host.composition.runtime.health_ttl = 30
+    members = ["alpha", "beta"]
+    host.gated.update(members)
+    for runtime in host.runtimes.values():
+        runtime.admitted = False
+    host.runtimes["alpha"].observed = time.time() - 26
+    original_probe = host.probe
+    probes = []
+
+    async def probe(runtime):
+        if runtime.name in host.gated:
+            assert all(not host.runtimes[name].admitted for name in members)
+            probes.append(runtime.name)
+        return await original_probe(runtime)
+
+    monkeypatch.setattr(host, "probe", probe)
+    await host._resume(members)
+    # Account for the time spent checking the installed environment after
+    # readiness, without waiting for a timer or issuing a second service call.
+    host.runtimes["alpha"].observed -= 5
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(host, manage_lifespan=False)),
+        base_url="http://127.0.0.1:9876",
+        headers={"Authorization": f"Bearer {host.token}"},
+    ) as client:
+        response = await client.post(
+            "/_toolframe/v1/services/beta/beta.service/echo", json={}
+        )
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"version": "old"}
+    assert probes == ["alpha"]
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_activation_health_can_come_due_while_writing_state(
+    host, tmp_path, monkeypatch, ready
+):
+    import time
+
+    source = fixture_source(tmp_path, "alpha")
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    host.composition.runtime.health_interval = 10
+    host.composition.runtime.health_ttl = 30
+    runtime = host.runtimes["alpha"]
+    runtime.admitted = False
+    host.gated.add("alpha")
+    runtime.observed = time.time() - 18
+    record, probe = host.record, host.probe
+    writes, probes = [], []
+
+    async def write(member, state, **kwargs):
+        if member is runtime and state == "active" and "alpha" in host.gated:
+            assert not member.admitted
+            writes.append(member.observed)
+            if len(writes) == 1:
+                # Model time spent persisting the group before service admission.
+                member.observed -= 3
+        await record(member, state, **kwargs)
+
+    async def check(member):
+        if member is runtime and "alpha" in host.gated:
+            assert not member.admitted
+            probes.append(member.name)
+            if not ready:
+                return {"runtime": "ready", "business": "not_ready"}
+        return await probe(member)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host, "record", write)
+        patch.setattr(host, "probe", check)
+        if ready:
+            await host._resume(["alpha"])
+            assert host.healthy_runtime("alpha")
+            assert writes[-1] > writes[0]
+            assert await host.call_service("alpha", "alpha.service", "echo", {}) == {
+                "version": "old"
+            }
+        else:
+            with pytest.raises(PluginError) as failed:
+                await host._resume(["alpha"])
+            assert failed.value.code == "health_failed"
+            assert not runtime.admitted and "alpha" in host.gated
+    assert probes == ["alpha"]
+
+
+@pytest.mark.parametrize("failure", ["runtime", "business", "expired", "expires_soon"])
+async def test_failed_admission_probe_keeps_entire_cohort_closed(
+    host, monkeypatch, failure
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from toolframe_core.host import Runtime
+
+    host.composition.runtime.health_interval = 1
+    host.composition.runtime.health_ttl = 3
+    members = ["first", "second"]
+    host.runtimes = {
+        name: Runtime(
+            name,
+            "generation",
+            {"id": name},
+            worker=SimpleNamespace(pid=42, request=AsyncMock()),
+        )
+        for name in members
+    }
+    host.gated.update(members)
+
+    async def probe(runtime):
+        if runtime.name == "second":
+            if failure == "runtime":
+                return {"runtime": "failed"}
+            if failure == "business":
+                return {"runtime": "ready", "business": "not_ready"}
+            # The first result may still be fresh but expire before the next cycle.
+            host.runtimes["first"].observed -= 4 if failure == "expired" else 2.65
+        return {"runtime": "ready"}
+
+    observed = AsyncMock(side_effect=probe)
+    monkeypatch.setattr(host, "probe", observed)
+    try:
+        with pytest.raises(PluginError) as caught:
+            await host._resume(members)
+        assert caught.value.code == "health_failed"
+        assert observed.await_count == 2
+        assert host.gated == set(members)
+        assert all(not runtime.admitted for runtime in host.runtimes.values())
+    finally:
+        host.runtimes.clear()
+        host.gated.clear()
+
+
+@pytest.mark.parametrize("interval", [30, 60])
+async def test_long_health_interval_still_admits_fresh_workers(
+    host, tmp_path, interval
+):
+    host.composition.runtime.health_interval = interval
+    host.composition.runtime.health_ttl = 30
+    source = fixture_source(tmp_path, "alpha")
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    assert host.healthy_runtime("alpha")
+
+
+async def test_health_refresh_does_not_clear_a_cleanup_gate(host, tmp_path):
+    source = fixture_source(tmp_path, "alpha")
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    runtime = host.runtimes["alpha"]
+    async with host.mutation:
+        # Hold a real root pending cleanup while the admission probe runs.
+        root = host.begin_root("alpha")
+        host.failed_roots.add(root.id)
+        host.gated.add("alpha")
+        host.cleanup_blocked.add("alpha")
+        runtime.admitted = False
+        runtime.observed = 0
+        try:
+            await host._resume(["alpha"])
+            assert runtime.observed > 0 and runtime.health["runtime"] == "ready"
+            assert "alpha" in host.gated
+            with pytest.raises(PluginError) as caught:
+                host.begin_root("alpha")
+            assert caught.value.code == "plugin_reloading"
+        finally:
+            await host.end_root(root)
+            host.gated.discard("alpha")
+
+
+async def test_finished_call_cannot_reuse_its_path_inside_an_admitted_root(
+    host, tmp_path
+):
+    source = fixture_source(tmp_path, "alpha")
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    root = host.begin_root("alpha")
+    worker = host.runtimes["alpha"]
+    late_call = {"root_id": root.id, "chain": ["alpha"], "alias": "late"}
+    try:
+        await host.invoke(root, "alpha", "alpha.service", "echo", {})
+        # The worker and root are still live, but this invocation has returned.
+        with pytest.raises(PluginError) as caught:
+            await host.worker_call(worker, "service.call", late_call)
+        assert caught.value.code == "stale_generation"
+    finally:
+        await host.end_root(root)
+
+    # Once cleanup removes the root, even the original worker has no authority.
+    with pytest.raises(PluginError) as caught:
+        await host.worker_call(worker, "service.call", late_call)
+    assert caught.value.code == "root_required"
+
+
 async def test_resume_barrier_never_admits_a_partial_cohort(host):
     from types import SimpleNamespace
 

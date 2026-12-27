@@ -174,11 +174,16 @@ jobs:
             build/ci-postgres/workspace.txt
           if-no-files-found: warn
           overwrite: true
+
   python:
     needs: reuse
     if: needs.reuse.outputs.reused == 'false'
-    name: Python integration and distribution
-    runs-on: macos-15
+    name: Python integration (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [mcp, host, distribution]
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -199,28 +204,67 @@ jobs:
         with:
           name: candidate-python-dist
           path: build/core-dist/
-      - name: Validate the selected distributions in a fresh workspace
+      - name: Ensure the live workspace protection test can run
+        if: matrix.group == 'distribution'
+        run: |
+          if ! command -v lsof; then
+            sudo apt-get update
+            sudo apt-get install -y lsof
+          fi
+      - name: Validate the selected group in a fresh workspace
         run: >-
           python scripts/ci/validate.py --checks python --skip-lint --output build/ci-python
+          --group ${{ matrix.group }}
           --selection build/dependency-selection --core-dist build/core-dist
-      - name: Save validated Python distributions
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: python-dist
-          path: build/ci-python/python-dist/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-      - name: Save Python validation evidence
+      - name: Save Python group evidence and failure diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: python-validation
+          name: python-group-${{ matrix.group }}
           path: |
             build/ci-python/*.json
             build/ci-python/*.xml
             build/ci-python/workspace.txt
+            build/ci-python/validation.json.logs/
           if-no-files-found: warn
+          overwrite: true
+          retention-days: 14
+
+  python-summary:
+    needs: [reuse, python]
+    if: needs.reuse.outputs.reused == 'false' && needs.python.result == 'success'
+    name: Verify Python coverage and distributions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.7'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{dependency-selection,candidate-python-dist,python-group-*}'
+          path: build/python-inputs/
+      - name: Require identical inputs, full collection and unique test executions
+        run: >-
+          python scripts/ci/artifacts.py merge-python
+          --inputs build/python-inputs --output build/python-validation
+      - name: Save validated Python distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dist
+          path: build/python-inputs/candidate-python-dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+      - name: Save verified Python validation evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-validation
+          path: build/python-validation/
+          if-no-files-found: error
           overwrite: true
           retention-days: 14
 
@@ -231,11 +275,12 @@ jobs:
 
   bundle:
     name: Seal complete validation
-    needs: [reuse, python, postgres, launcher]
+    needs: [reuse, python, python-summary, postgres, launcher]
     if: >-
       always() && needs.reuse.result == 'success' &&
       needs.reuse.outputs.reused == 'false' &&
-      needs.python.result == 'success' && needs.postgres.result == 'success' &&
+      needs.python.result == 'success' && needs.python-summary.result == 'success' &&
+      needs.postgres.result == 'success' &&
       needs.launcher.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -265,7 +310,7 @@ jobs:
   result:
     name: Validated artifacts
     if: always()
-    needs: [reuse, python, postgres, launcher, bundle]
+    needs: [reuse, python, python-summary, postgres, launcher, bundle]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -274,6 +319,7 @@ jobs:
           REUSE_RESULT: ${{ needs.reuse.result }}
           REUSED: ${{ needs.reuse.outputs.reused }}
           PYTHON_RESULT: ${{ needs.python.result }}
+          PYTHON_SUMMARY_RESULT: ${{ needs.python-summary.result }}
           POSTGRES_RESULT: ${{ needs.postgres.result }}
           LAUNCHER_RESULT: ${{ needs.launcher.result }}
           BUNDLE_RESULT: ${{ needs.bundle.result }}
@@ -284,6 +330,6 @@ jobs:
             false) expected=success ;;
             *) exit 1 ;;
           esac
-          for result in "$PYTHON_RESULT" "$POSTGRES_RESULT" "$LAUNCHER_RESULT" "$BUNDLE_RESULT"; do
+          for result in "$PYTHON_RESULT" "$PYTHON_SUMMARY_RESULT" "$POSTGRES_RESULT" "$LAUNCHER_RESULT" "$BUNDLE_RESULT"; do
             test "$result" = "$expected"
           done
