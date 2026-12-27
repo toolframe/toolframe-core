@@ -8,12 +8,12 @@ contains no Python wheels; it resolves Core and selected plugins from PyPI.
 
 ## Coordinated release
 
-Core 0.10.1 pins SDK 0.4.5 and Cordis 0.2.2. The tracing extra pins the same SDK.
+Core 0.10.2 pins SDK 0.4.5 and Cordis 0.2.2. The tracing extra pins the same SDK.
 The Entry Register recipe selects a compatible stable release in the range
 `>=0.4.2,<0.5` and freezes plugin versions before first serve. Existing
 applications keep their selected plugins. See [application recipes](application-templates.md).
 
-Publish the SDK 0.4.5 wheel and sdist to PyPI before running Core 0.10.1
+Publish the SDK 0.4.5 wheel and sdist to PyPI before running Core 0.10.2
 release validation. Each repository owns its tag, validation and `publish.yml`. Ordinary
 CI selects current stable versions against Core's declared host requirements and
 the application and test plugin ranges. The candidate's dependency manifest records
@@ -32,7 +32,7 @@ uses the `mcp` extra independently of the application's server provider.
 Entry Register continues to use FastMCP. Installing Core does not switch
 applications to the optional `toolframe-mcp` provider.
 
-Publish `toolframe-core==0.10.1` and `toolframe==0.10.1` together through Core's
+Publish `toolframe-core==0.10.2` and `toolframe==0.10.2` together through Core's
 workflow after the dependency combination is available. Core and launcher versions
 must match. The launcher resolves the package versions selected by the template;
 its native wheel does not bundle Python distributions.
@@ -62,7 +62,7 @@ Environment reviewers and release-tag protections can restrict who releases.
 ## Validate and publish
 
 `ci.yml` validates Core's wheel/sdist, real PostgreSQL integration and native
-launcher wheels on four platforms. Publication is manual: select tag `v0.10.1`
+launcher wheels on four platforms. Publication is manual: select tag `v0.10.2`
 for `publish.yml` to publish to PyPI.
 The tag must match both Python and Cargo versions. Branches and mismatched tags
 fail before validation.
@@ -158,7 +158,7 @@ Prepublication acceptance supplies matching local wheels explicitly. After all
 uploads, run in a fresh environment:
 
 ```sh
-uv tool install toolframe==0.10.1
+uv tool install toolframe==0.10.2
 toolframe --version
 toolframe --home ./release-check init --template entry-register
 toolframe --home ./release-check serve
@@ -168,7 +168,7 @@ toolframe --home ./release-check context --json
 toolframe --home ./release-check mcp list --json
 ```
 
-Repeat with `uvx --from toolframe==0.10.1 toolframe ...` and with the downloaded
+Repeat with `uvx --from toolframe==0.10.2 toolframe ...` and with the downloaded
 native archive. Compare the archive SHA-256 with `SHA256SUMS`. The automated
 consumer probe can be repeated without a test wheelhouse:
 

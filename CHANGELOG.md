@@ -2,6 +2,19 @@
 
 For installation and platform support, see the [README](README.md).
 
+## v0.10.2 — 2026-12-27
+
+### Fixed
+
+- Fixed an issue where stale dependency health data could cause the first
+  service call after a slow startup to return HTTP 503.
+
+### Upgrade notes
+
+- Upgrade the launcher and Core together to 0.10.2.
+
+[Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.10.1...v0.10.2)
+
 ## v0.10.1 — 2026-12-27
 
 ### Fixed
