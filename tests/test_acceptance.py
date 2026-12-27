@@ -501,6 +501,59 @@ async def test_slow_activation_refreshes_dependency_before_first_service_call(
     assert probes == ["alpha"]
 
 
+@pytest.mark.parametrize("ready", [True, False])
+async def test_activation_health_can_come_due_while_writing_state(
+    host, tmp_path, monkeypatch, ready
+):
+    import time
+
+    source = fixture_source(tmp_path, "alpha")
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    host.composition.runtime.health_interval = 10
+    host.composition.runtime.health_ttl = 30
+    runtime = host.runtimes["alpha"]
+    runtime.admitted = False
+    host.gated.add("alpha")
+    runtime.observed = time.time() - 18
+    record, probe = host.record, host.probe
+    writes, probes = [], []
+
+    async def write(member, state, **kwargs):
+        if member is runtime and state == "active" and "alpha" in host.gated:
+            assert not member.admitted
+            writes.append(member.observed)
+            if len(writes) == 1:
+                # Model time spent persisting the group before service admission.
+                member.observed -= 3
+        await record(member, state, **kwargs)
+
+    async def check(member):
+        if member is runtime and "alpha" in host.gated:
+            assert not member.admitted
+            probes.append(member.name)
+            if not ready:
+                return {"runtime": "ready", "business": "not_ready"}
+        return await probe(member)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(host, "record", write)
+        patch.setattr(host, "probe", check)
+        if ready:
+            await host._resume(["alpha"])
+            assert host.healthy_runtime("alpha")
+            assert writes[-1] > writes[0]
+            assert await host.call_service("alpha", "alpha.service", "echo", {}) == {
+                "version": "old"
+            }
+        else:
+            with pytest.raises(PluginError) as failed:
+                await host._resume(["alpha"])
+            assert failed.value.code == "health_failed"
+            assert not runtime.admitted and "alpha" in host.gated
+    assert probes == ["alpha"]
+
+
 @pytest.mark.parametrize("failure", ["runtime", "business", "expired", "expires_soon"])
 async def test_failed_admission_probe_keeps_entire_cohort_closed(
     host, monkeypatch, failure

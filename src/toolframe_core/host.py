@@ -1577,16 +1577,28 @@ class Host:
         cohort = [self.runtimes[name] for name in affected if name in self.runtimes]
         settings = self.composition.runtime
         interval, ttl = settings.health_interval, settings.health_ttl
+        unprobed = []
         for runtime in sorted(cohort, key=lambda member: member.observed):
             if time.time() + interval >= runtime.observed + ttl:
                 runtime.observe_ready(await self.probe(runtime))
+            else:
+                unprobed.append(runtime)
 
         # Keep admission closed through every acknowledgement and health check.
         for runtime in cohort:
             await self.record(runtime, "active")
-        # A slow probe or state write can consume an earlier result's margin.
-        # When a full interval cannot fit in the TTL, require freshness at entry.
-        through = time.time() + (interval if interval < ttl else 0)
+        # A state write can make an initially fresh observation due. Check
+        # those workers oldest first, at most once per admission. When a full
+        # interval cannot fit in the TTL, require freshness at entry.
+        margin = interval if interval < ttl else 0
+        through = time.time() + margin
+        for runtime in unprobed:
+            if runtime.observed + ttl > through:
+                break
+            runtime.observe_ready(await self.probe(runtime))
+            await self.record(runtime, "active")
+            through = time.time() + margin
+
         for runtime in cohort:
             if runtime.observed + ttl <= through:
                 raise PluginError(
