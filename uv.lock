@@ -1430,7 +1430,7 @@ dev = [
 
 [[package]]
 name = "toolframe-sdk"
-version = "0.4.4"
+version = "0.4.5"
 source = { editable = "../toolframe-sdk" }
 dependencies = [
     { name = "jsonschema" },
