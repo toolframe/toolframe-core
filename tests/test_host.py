@@ -8,11 +8,13 @@ import tomlkit
 from dependencies import source as dependency_source
 from dependencies import wheelhouse
 from toolframe_sdk import PluginError
+from toolframe_sdk import __version__ as SDK_VERSION
 
 from toolframe_core import api
 from toolframe_core.api import create_app
 from toolframe_core.config import ConfigFile, atomic_write
 from toolframe_core.host import Host
+from toolframe_core.packages import command
 
 
 def fixture_source(
@@ -139,6 +141,33 @@ async def test_empty_core_and_disabled_add(host, tmp_path):
     report = (await host.status())["dependency_graph"]
     assert report["nodes"][0]["state"] == "removed"
     assert not report["impacts"]
+
+
+async def test_new_worker_uses_core_sdk_and_resolves_bind_tool_hints(host, tmp_path):
+    source = fixture_source(tmp_path, "alpha")
+    added = await operate(host, "add", source=str(source), enable=True)
+    assert added["status"] == "succeeded", added
+
+    python = host.home / host.runtimes["alpha"].candidate["environment"]["python"]
+    installed = await command(
+        python,
+        "-I",
+        "-c",
+        """
+from importlib.metadata import version
+from typing import get_type_hints
+
+from toolframe_sdk import Resource
+from toolframe_sdk.mcp import bind_tool
+from toolframe_sdk.typed import DeclaredService
+
+hints = get_type_hints(bind_tool)
+assert hints["service"] is DeclaredService, hints
+assert hints["return"] is Resource, hints
+print(version("toolframe-sdk"))
+""",
+    )
+    assert installed.strip() == SDK_VERSION
 
 
 async def test_reload_replaces_required_cohort_but_keeps_unrelated_and_drains_nested_call(
