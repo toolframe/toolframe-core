@@ -47,7 +47,7 @@ jobs:
           fi
       - name: Check pull request commit messages
         if: github.event_name == 'pull_request'
-        uses: commit-check/commit-check-action@f3e6e36243a52a4aff049d37212705bcde938cf4 # commit-check 2.26.0
+        uses: commit-check/commit-check-action@8146fbed48ff5bc6ee925cfd1983469913e69018 # commit-check 2.28.1
         with:
           message: true
           branch: false
