@@ -134,11 +134,15 @@ class _ReplacementError(PluginError):
     """Keep the replacement outcome and any safe probe causes separately."""
 
     def __init__(self, code, message, details, failure, recovery=None):
-        self.causes = {
-            key: error.as_dict()
-            for key, error in (("cause", failure), ("recovery_cause", recovery))
-            if isinstance(error, _ProbeTimeout)
-        }
+        self.causes = {}
+        for key, error in (("cause", failure), ("recovery_cause", recovery)):
+            if code == "cleanup_failed":
+                # Cordis pairs the setup failure with cleanup errors, possibly
+                # again when rolling back the group. Never inspect cleanup as a probe.
+                while isinstance(error, ExceptionGroup) and len(error.exceptions) == 2:
+                    error = error.exceptions[0]
+            if isinstance(error, _ProbeTimeout):
+                self.causes[key] = error.as_dict()
         super().__init__(code, message, {**details, **self.causes})
 
 
@@ -169,6 +173,7 @@ class Runtime:
     observed: float = 0
     admitted: bool = False
     epoch: str | None = None
+    cleanup_failed: bool = False
     _logged_state: str | None = field(default=None, repr=False)
 
     def observe_ready(self, health):
@@ -1016,6 +1021,8 @@ class Host:
             if action == "stop":
                 (await self.state.stopped(name, True))
             if action in ("enable", "disable", "remove"):
+                # Keep the plugin addressable for an explicit stop after failed disposal.
+                self._check_worker_cleanup({name})
 
                 def edit(document):
                     if action == "remove":
@@ -1384,6 +1391,7 @@ class Host:
         return result
 
     async def _activate(self, name, context):
+        self._check_worker_cleanup({name})
         candidate = self.graph.candidates[name]
         generation = uuid.uuid4().hex
         runtime = Runtime(name, generation, candidate)
@@ -1507,6 +1515,25 @@ class Host:
             if root is None or root.id not in self.roots:
                 leases.close()
 
+    def _check_worker_cleanup(self, names, failure=None, recovery=None):
+        # Cordis consumes a failed setup's disposal scope. Unregistering that
+        # plugin afterwards cannot prove that its worker actually exited.
+        for name in sorted(self.runtimes.keys() & names):
+            if self.runtimes[name].cleanup_failed:
+                raise _ReplacementError(
+                    "cleanup_failed",
+                    f"Core could not confirm that {name} exited. Affected calls remain blocked.",
+                    {"plugin_id": name},
+                    failure,
+                    recovery,
+                ) from (recovery or failure)
+
+    def _clear_cleanup_gate(self, name, runtime):
+        if not (runtime and runtime.cleanup_failed) and not any(
+            self.roots[item].owner == name for item in self.failed_roots
+        ):
+            self.cleanup_blocked.discard(name)
+
     async def _dispose(self, runtime):
         runtime.admitted = False
         for session in list(self.gateway_sessions.get(runtime.name, ())):
@@ -1518,10 +1545,16 @@ class Host:
                     allow_exited=True,
                 )
         except BaseException:
+            runtime.cleanup_failed = True
+            self.cleanup_blocked.add(runtime.name)
+            self.gated.add(runtime.name)
             if not self.state.failed:
                 await self.record(runtime, "cleanup_failed")
             raise
         else:
+            if runtime.cleanup_failed:
+                runtime.cleanup_failed = False
+                self._clear_cleanup_gate(runtime.name, runtime)
             if runtime.worker:
                 self.worker_owners.pop(str(runtime.worker.pid), None)
                 if not self.state.failed:
@@ -1594,7 +1627,8 @@ class Host:
                     )
             except Exception as error:
                 if (
-                    self.graph.definitions[name].provider_kind
+                    (name in self.runtimes and self.runtimes[name].cleanup_failed)
+                    or self.graph.definitions[name].provider_kind
                     not in {
                         "dashboard",
                         "web",
@@ -1790,6 +1824,8 @@ class Host:
         affected = old_graph.affected(
             replacement, changed, live_mcp=self.mcp_access.live_provider() is not None
         )
+        activating = affected | (proposed.keys() - self.registered)
+        self._check_worker_cleanup(activating)
         for pending in self.schema_events:
             owner = pending["owner"]
             provider = pending.get("provider")
@@ -1973,13 +2009,14 @@ class Host:
                     try:
                         await self.manager.unregister(name)
                         self.registered.remove(name)
-                    except BaseException as cleanup:
+                    except Exception as cleanup:
                         raise _ReplacementError(
                             "cleanup_failed",
                             "Candidate cleanup could not be proven",
-                            {"error": str(cleanup)},
+                            {"plugin_id": name},
                             failure,
                         ) from cleanup
+            self._check_worker_cleanup(activating, failure)
             if self.schema_changed:
                 (
                     await self.state.set_meta(
@@ -2017,6 +2054,7 @@ class Host:
                         (await self.state.select(name, old["id"]))
                 (await self.write_lock())
             except Exception as recovery:
+                self._check_worker_cleanup(recover, failure, recovery)
                 raise _ReplacementError(
                     "recovery_failed",
                     "One old-snapshot recovery failed",
@@ -2300,10 +2338,7 @@ class Host:
         else:
             self.roots.pop(root.id, None)
             self.failed_roots.discard(root.id)
-            if not any(
-                self.roots[item].owner == root.owner for item in self.failed_roots
-            ):
-                self.cleanup_blocked.discard(root.owner)
+            self._clear_cleanup_gate(root.owner, root.runtimes.get(root.owner))
             root.leases.close()
             self.changed.set()
 

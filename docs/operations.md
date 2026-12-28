@@ -454,6 +454,17 @@ Each cause has its own `code`, `message` and `details`. For
 `optional_provider_failed`, read the affected provider's `runtime.health` in
 status for activation timeout details.
 
+If activation or admission times out and worker cleanup also fails, the
+operation reports `cleanup_failed`. The timeout remains in `cause` or
+`recovery_cause`.
+Core keeps affected calls blocked and retains the worker in status. Inspect
+the worker before using `toolframe plugin stop ID --force` to terminate it
+and its affected dependents. After a successful stop, fix the local source
+or select a corrected package version. For a local source, run
+`toolframe plugin reload ID` to load the fixed code. Then run `toolframe apply`
+to resume enabled dependents. Running `apply` alone reuses the installed
+candidate when the source still matches the composition.
+
 ### Follow a diagnostic
 
 Run `toolframe status --explain` for readable guidance or use `--json`.

@@ -9,6 +9,8 @@ For installation and platform support, see the [README](README.md).
 - When a health probe times out, agents can now identify the affected plugin
   and probe phase from the operation error, which previously reported only
   `operation_failed`.
+- After a failed activation, Core blocks another instance of the same plugin
+  from starting until it can confirm worker cleanup.
 
 ### Upgrade notes
 

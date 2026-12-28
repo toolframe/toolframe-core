@@ -16,7 +16,7 @@ from toolframe_sdk import PluginError
 from toolframe_core import cli
 from toolframe_core.api import create_app
 from toolframe_core.config import atomic_write
-from toolframe_core.process import WorkerProcess
+from toolframe_core.process import WorkerProcess, group_exists, stop_group
 
 
 def assert_timeout(error, plugin, phase, timeout, *, preflight=False):
@@ -420,3 +420,164 @@ async def test_unrelated_health_and_business_errors_keep_their_contract(host, tm
         "message": "Custom error",
         "details": {"domain": "example"},
     }
+
+
+def failing_disposal_source(tmp_path, stage):
+    source = fixture_source(tmp_path, "alpha")
+    module = source / "fixture/__init__.py"
+    fail = "await asyncio.sleep(30)"
+    if stage == "spoof":
+        fail = "raise PluginError('activation_timeout', 'private-sentinel', {'plugin_id': 'beta'})"
+    if stage == "optional":
+        module.write_text(
+            module.read_text().replace(
+                "id='alpha',", "id='alpha',kind='provider',provider_kind='llms',"
+            )
+        )
+    if stage == "admission":
+        fail = """self.probed = False
+
+    async def health(self):
+        if self.broken:
+            if self.probed:
+                await asyncio.sleep(30)
+            self.probed = True
+        return {"runtime": "ready"}"""
+    module.write_text(
+        "import os\nfrom pathlib import Path\nfrom toolframe_sdk import PluginError\n"
+        + module.read_text().replace(
+            "        pass",
+            f"""        self.broken = self.context.generation != "preflight" and Path({str(tmp_path / "fail")!r}).exists()
+        if self.broken:
+            with Path({str(tmp_path / "pids")!r}).open("a") as pids:
+                print(os.getpid(), file=pids)
+            {fail}
+
+    async def dispose(self):
+        if self.broken:
+            raise RuntimeError("private-sentinel")""",
+        )
+    )
+    return source
+
+
+@pytest.mark.parametrize(
+    "stage", ["startup", "reload", "recovery", "spoof", "optional", "admission"]
+)
+async def test_failed_setup_cleanup_blocks_replacement_until_explicit_stop(
+    host, tmp_path, stage
+):
+    host.composition.runtime.activation_timeout = 0.5
+    if stage in {"admission", "recovery"}:
+        host.composition.runtime.health_ttl = host.composition.runtime.health_interval
+    atomic_write(host.config.path, tomlkit.dumps(host.composition.model_dump()))
+    startup = stage in {"startup", "optional"}
+    if startup or stage == "recovery":
+        source = failing_disposal_source(tmp_path, stage)
+    if stage == "recovery":
+        result = await operate(host, "add", source=str(source), enable=True)
+        assert result["status"] == "succeeded", result
+        # The candidate times out at admission and exits. The old snapshot then fails cleanup.
+        probe_source(tmp_path, "await asyncio.sleep(30)")
+    elif not startup:
+        await add_dependent_pair(host, tmp_path)
+        failing_disposal_source(tmp_path, stage)
+
+    (tmp_path / "fail").touch()
+    pids = tmp_path / "pids"
+    try:
+        result = (
+            await operate(host, "add", source=str(source), enable=True)
+            if startup
+            else await operate(host, "reload", id="alpha")
+        )
+        error = result["error"]
+        assert result["status"] == "failed" and error["code"] == "cleanup_failed", (
+            result
+        )
+        assert "private-sentinel" not in str(error)
+        assert error["details"]["plugin_id"] == "alpha"
+        if stage == "spoof":
+            assert "cause" not in error["details"]
+        else:
+            phase = "admission" if stage in {"admission", "recovery"} else "activation"
+            assert_timeout(error["details"]["cause"], "alpha", phase, 0.5)
+        if stage == "recovery":
+            assert_timeout(
+                error["details"]["recovery_cause"], "alpha", "activation", 0.5
+            )
+        pid = int(pids.read_text())
+        assert host.runtimes["alpha"].worker.pid == pid
+        assert "alpha" in host.cleanup_blocked and "alpha" in host.gated
+        assert (await host.state.plugin("alpha"))["runtime"][
+            "state"
+        ] == "cleanup_failed"
+        # A healthy candidate must not start while the old process group survives.
+        (tmp_path / "fail").unlink()
+        for action, params in (
+            ("reload", {"id": "alpha"}),
+            ("apply", {}),
+            ("remove", {"id": "alpha"}),
+        ):
+            retry = await operate(host, action, **params)
+            assert retry["error"]["code"] == "cleanup_failed", retry
+            assert group_exists(pid) and set(host.worker_owners) == {str(pid)}
+            assert await host.state.meta("worker_owners") == host.worker_owners
+            assert host.runtimes["alpha"].worker.pid == pid
+            assert not any(runtime.admitted for runtime in host.runtimes.values())
+            target = "alpha" if startup or stage == "recovery" else "beta"
+            with pytest.raises(PluginError) as blocked:
+                await host.call_service(target, f"{target}.service", "echo", {})
+            assert blocked.value.code == "plugin_reloading"
+    finally:
+        stopped = await operate(host, "stop", id="alpha", force=True)
+        # Reap a lost candidate even when a regression overwrites its runtime.
+        for leaked in list(host.worker_owners):
+            await stop_group(int(leaked))
+    assert stopped["status"] == "succeeded", stopped
+    assert not group_exists(pid) and not host.worker_owners and not host.cleanup_blocked
+    assert not await host.state.meta("worker_owners")
+    fixture_source(tmp_path, "alpha", version="repaired")
+    repaired = await operate(host, "reload", id="alpha")
+    assert repaired["status"] == "succeeded", repaired
+    assert await host.call_service("alpha", "alpha.service", "echo", {}) == {
+        "version": "repaired"
+    }
+    if stage == "reload":
+        resumed = await operate(host, "apply")
+        assert resumed["status"] == "succeeded", resumed
+        assert await host.call_service("beta", "beta.service", "echo", {}) == {
+            "version": "repaired"
+        }
+    await host.close()
+    assert host.clean_shutdown and not host.worker_owners
+
+
+@pytest.mark.parametrize("probe", ["runtime.activate", "runtime.health"])
+async def test_probe_timeout_does_not_mask_disposal_cancellation(
+    host, tmp_path, monkeypatch, probe
+):
+    source = fixture_source(tmp_path, "alpha")
+    host.composition.runtime.health_ttl = host.composition.runtime.health_interval
+    atomic_write(host.config.path, tomlkit.dumps(host.composition.model_dump()))
+    request = WorkerProcess.request
+
+    async def cancel_disposal(worker, method, *args, **kwargs):
+        if method == probe:
+            raise TimeoutError("private-sentinel")
+        if method == "runtime.dispose":
+            raise asyncio.CancelledError
+        return await request(worker, method, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(WorkerProcess, "request", cancel_disposal)
+            with pytest.raises(BaseExceptionGroup) as caught:
+                await operate(host, "add", source=str(source), enable=True)
+        assert caught.value.subgroup(asyncio.CancelledError)
+        pid = host.runtimes["alpha"].worker.pid
+        assert group_exists(pid) and not host.runtimes["alpha"].admitted
+        assert "alpha" in host.gated and str(pid) in host.worker_owners
+    finally:
+        stopped = await operate(host, "stop", id="alpha", force=True)
+    assert stopped["status"] == "succeeded" and not group_exists(pid)

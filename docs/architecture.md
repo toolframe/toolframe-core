@@ -127,8 +127,11 @@ provider replacement can close HTTP streams, WebSockets and MCP sessions.
 
 Preparation failures preserve the active generation. Ordinary drain timeout
 resumes intact workers and fails the operation. Cleanup must establish actual
-worker exit before another exclusive owner starts. `plugin stop --force` is an
-explicit repair action, separate from ordinary reload or disable.
+worker exit before another exclusive owner starts. If setup and disposal both
+fail, Core retains the worker and keeps affected calls blocked across reload
+and apply attempts. Removing a registration alone cannot prove worker exit.
+`plugin stop --force` is an explicit repair action, separate from ordinary
+reload or disable.
 
 After proven cleanup, a failed activation with unchanged schema may attempt the
 compatible old snapshots once. Successful recovery is still a failed operation
