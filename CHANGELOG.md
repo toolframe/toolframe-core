@@ -2,6 +2,20 @@
 
 For installation and platform support, see the [README](README.md).
 
+## v0.10.3 — 2026-12-28
+
+### Fixed
+
+- When a health probe times out, agents can now identify the affected plugin
+  and probe phase from the operation error, which previously reported only
+  `operation_failed`.
+
+### Upgrade notes
+
+- Upgrade the launcher and Core together to 0.10.3.
+
+[Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.10.2...v0.10.3)
+
 ## v0.10.2 — 2026-12-27
 
 ### Fixed
