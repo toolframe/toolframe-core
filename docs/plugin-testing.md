@@ -4,7 +4,7 @@ Run `toolframe test` in a trusted plugin project to check installation, contract
 and readiness in a disposable application. No initialized app or running server
 is required. The default run skips pytest discovery and business calls.
 
-Core 0.10.2 installs `toolframe-testkit[pytest]==0.3.0` on demand as the
+Core 0.10.3 installs `toolframe-testkit[pytest]==0.3.0` on demand as the
 default adapter. To supply local wheels, add `--find-links ../wheels`.
 
 ```sh

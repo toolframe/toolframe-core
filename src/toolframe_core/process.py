@@ -15,6 +15,8 @@ from toolframe_sdk.rpc import RpcPeer
 from .plugin_settings import private_environment, reserved_config_key
 from .redaction import REDACTED, redact
 
+DEFAULT_RPC_TIMEOUT = 30
+
 
 def child_environment():
     """Build and preflight processes receive no plugin-scoped or telemetry settings."""
@@ -163,7 +165,7 @@ class WorkerProcess:
                 private_values=self.private_values,
             )
 
-    async def request(self, method, params=None, *, timeout=30):
+    async def request(self, method, params=None, *, timeout=DEFAULT_RPC_TIMEOUT):
         if method == "runtime.describe":
             params = {**(params or {}), "logging": self.trace_attributes}
             if self.peer.tracing:

@@ -127,8 +127,11 @@ provider replacement can close HTTP streams, WebSockets and MCP sessions.
 
 Preparation failures preserve the active generation. Ordinary drain timeout
 resumes intact workers and fails the operation. Cleanup must establish actual
-worker exit before another exclusive owner starts. `plugin stop --force` is an
-explicit repair action, separate from ordinary reload or disable.
+worker exit before another exclusive owner starts. If setup and disposal both
+fail, Core retains the worker and keeps affected calls blocked across reload
+and apply attempts. Removing a registration alone cannot prove worker exit.
+`plugin stop --force` is an explicit repair action, separate from ordinary
+reload or disable.
 
 After proven cleanup, a failed activation with unchanged schema may attempt the
 compatible old snapshots once. Successful recovery is still a failed operation
@@ -260,6 +263,13 @@ the entire group at the same instant. Each observation must have a full health
 interval left, or be fresh at that instant if the interval equals or exceeds
 the health TTL. A failed probe or insufficient time keeps the group closed.
 Service calls still require fresh health for every dependency.
+
+Core applies `runtime.activation_timeout` to each live worker activation and
+read-only health RPC. Provider preflight uses the default worker RPC limit.
+Only a timeout from the RPC itself produces a
+[worker timeout diagnostic](operations.md#identify-a-worker-timeout).
+Probe cleanup retains leases until acknowledged. A periodic failure closes
+admission for the worker and the plugins that require it.
 
 The gateway enforces access and carries trusted caller context. Credential
 ownership remains in Auth and UI ownership in Dashboard Auth. Current configuration,
