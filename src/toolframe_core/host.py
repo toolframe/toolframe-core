@@ -52,10 +52,33 @@ from .stores import RetainedStores
 from .watch import SourceWatch
 from .web_access import WebAccess
 
+_PROBE_TIMEOUT_CODES = ("activation_timeout", "health_timeout")
 
-class _ProbeTimeout(PluginError):
-    """Only host-generated timeouts may contribute structured diagnostics."""
 
+def _worker_health(health):
+    """Reserve timeout diagnostics for the host, preserving other health data."""
+    if isinstance(health, dict) and health.get("code") in _PROBE_TIMEOUT_CODES:
+        return {
+            key: value
+            for key, value in health.items()
+            if key not in ("code", "details")
+        }
+    return health
+
+
+class _ProbeFailure(PluginError):
+    """A host-generated diagnostic safe for status and watch events."""
+
+    def health(self):
+        return {
+            "runtime": "failed",
+            "error": self.message,
+            "code": self.code,
+            "details": self.details,
+        }
+
+
+class _ProbeTimeout(_ProbeFailure):
     def __init__(self, plugin_id, phase, timeout, *, preflight=False):
         details = {"plugin_id": plugin_id, "phase": phase, "timeout_seconds": timeout}
         action = "activation" if phase == "activation" else f"{phase} health check"
@@ -68,14 +91,6 @@ class _ProbeTimeout(PluginError):
             details,
         )
 
-    def health(self):
-        return {
-            "runtime": "failed",
-            "error": self.message,
-            "code": self.code,
-            "details": self.details,
-        }
-
 
 async def _request_probe(
     worker,
@@ -87,14 +102,32 @@ async def _request_probe(
     phase="admission",
     preflight=False,
 ):
-    try:
+    if method not in ("runtime.activate", "runtime.health"):
         return await worker.request(method, payload, timeout=timeout)
+    activation = method == "runtime.activate"
+    try:
+        health = await worker.request(method, payload, timeout=timeout)
     except TimeoutError as error:
-        if method == "runtime.activate":
-            phase = "activation"
-        elif method != "runtime.health":
-            raise
-        raise _ProbeTimeout(plugin_id, phase, timeout, preflight=preflight) from error
+        raise _ProbeTimeout(
+            plugin_id,
+            "activation" if activation else phase,
+            timeout,
+            preflight=preflight,
+        ) from error
+    except PluginError as error:
+        if error.code in _PROBE_TIMEOUT_CODES:
+            # A worker error reply arrived within the deadline.
+            raise _ProbeFailure(
+                "activation_failed" if activation else "health_failed",
+                f"{plugin_id} reported an activation failure"
+                if activation
+                else f"{plugin_id} reported a health check failure",
+                {"plugin_id": plugin_id},
+            ) from None
+        if error.code == "health_failed":
+            error.details = _worker_health(error.details)
+        raise
+    return _worker_health(health)
 
 
 class _ReplacementError(PluginError):
@@ -114,7 +147,7 @@ def _plugin_error_context(plugin_id):
     """Identify the failing member of a multi-plugin operation."""
     try:
         yield
-    except _ProbeTimeout:
+    except _ProbeFailure:
         raise
     except PluginError as error:
         raise PluginError(
@@ -613,7 +646,7 @@ class Host:
                     else "failed"
                 )
                 detail = self.redact(detail)
-                if build and not isinstance(error, _ProbeTimeout):
+                if build and not isinstance(error, _ProbeFailure):
                     detail = build.failure(detail)
                     if isinstance(error, _ReplacementError):
                         detail["details"].update(self.redact(error.causes))
@@ -1529,7 +1562,7 @@ class Host:
     async def _record_optional_failure(self, name, error):
         self.optional_failures[name] = str(error)
         record = {"state": "failed", "error": str(error), "host_run": self.host_run}
-        if isinstance(error, _ProbeTimeout):
+        if isinstance(error, _ProbeFailure):
             record["health"] = error.health()
         await self.state.runtime(name, record)
 
@@ -2714,7 +2747,7 @@ class Host:
                         or not runtime.admitted
                     ):
                         continue
-                    if isinstance(error, _ProbeTimeout):
+                    if isinstance(error, _ProbeFailure):
                         runtime.health = error.health()
                     elif (
                         isinstance(error, PluginError) and error.code == "health_failed"

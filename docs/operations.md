@@ -440,6 +440,13 @@ The CLI returns 4 for a failed runtime operation, including one that recovered.
 | `health_timeout` | `admission` | The worker missed a health check before the group could accept calls. A reply reporting `not_ready` still gives `health_failed`. |
 | `health_timeout` | `periodic` | In `toolframe status --json`, read `plugins[].runtime.health` for the failed worker. Its `error` is a message alongside `code` and `details`. |
 
+For activation and health checks, Core reserves both timeout codes for
+deadlines it observes. If a worker raises either code, Core reports
+`activation_failed` for `runtime.activate` or `health_failed` for
+`runtime.health` with the actual worker ID and a fixed message. Core drops
+the conflicting `code` and `details` from worker health reports while
+preserving readiness and other health data.
+
 A replacement keeps its overall outcome, such as `failed_recovered` or
 `recovery_failed`. Check `error.details.cause` for a candidate timeout and
 `error.details.recovery_cause` for a timeout while restarting the old snapshot.

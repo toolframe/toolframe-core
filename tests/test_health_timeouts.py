@@ -308,3 +308,115 @@ async def test_optional_provider_timeout_keeps_business_and_status(
         "version": "old"
     }
     assert status["application"] == "degraded"
+
+
+def probe_source(tmp_path, statement, *, first=False):
+    source = fixture_source(tmp_path, "alpha")
+    module = source / "fixture/__init__.py"
+    module.write_text(
+        "from toolframe_sdk import PluginError\n"
+        + module.read_text()
+        + f"""
+    async def health(self):
+        if not {first!r} and not getattr(self, "started", False):
+            self.started = True
+            return {{"runtime": "ready"}}
+        {statement}
+"""
+    )
+    return source
+
+
+@pytest.mark.parametrize(
+    "stage,claimed",
+    [
+        ("activation", "activation_timeout"),
+        ("admission", "health_timeout"),
+        ("periodic", "activation_timeout"),
+        ("preflight", "health_timeout"),
+    ],
+)
+async def test_worker_cannot_raise_a_core_probe_timeout(host, tmp_path, stage, claimed):
+    activation = stage in {"activation", "preflight"}
+    source = probe_source(
+        tmp_path,
+        f"raise PluginError({claimed!r}, 'private-sentinel', "
+        "{'plugin_id':'beta','timeout_seconds':99,'phase':'admission','preflight':True})",
+        first=activation,
+    )
+    if stage == "admission":
+        host.composition.runtime.health_ttl = host.composition.runtime.health_interval
+        atomic_write(host.config.path, tomlkit.dumps(host.composition.model_dump()))
+    result = await operate(host, "add", source=str(source), enable=stage != "preflight")
+    if stage == "preflight":
+        candidate = await host.state.candidate(result["result"]["candidate"])
+        with pytest.raises(PluginError) as caught:
+            await host.prepare_provider(candidate, [])
+        error = caught.value.as_dict()
+    elif stage == "periodic":
+        assert result["status"] == "succeeded"
+        await until(lambda: not host.runtimes["alpha"].admitted)
+        health = host.runtimes["alpha"].health
+        assert health["runtime"] == "failed"
+        error = {**health, "message": health["error"]}
+    else:
+        assert result["status"] == "failed"
+        error = result["error"]
+    assert error["code"] == ("activation_failed" if activation else "health_failed")
+    assert error["message"] and "private-sentinel" not in str(error)
+    assert error["details"] == {"plugin_id": "alpha"}
+    assert "private-sentinel" not in str(await host.status())
+
+
+@pytest.mark.parametrize("reply", ["ready", "not_ready", "health_failed"])
+async def test_worker_health_cannot_publish_timeout_diagnostics(host, tmp_path, reply):
+    report = {
+        "runtime": "ready",
+        "business": "ready" if reply == "ready" else "not_ready",
+        "capabilities": ["example-v1"],
+        "code": "activation_timeout" if reply == "ready" else "health_timeout",
+        "details": {"plugin_id": "beta", "phase": "periodic", "timeout_seconds": 99},
+    }
+    source = probe_source(
+        tmp_path,
+        f"raise PluginError('health_failed', 'Busy', {report!r})"
+        if reply == "health_failed"
+        else f"return {report!r}",
+        first=reply == "ready",
+    )
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded", result
+    if reply != "ready":
+
+        async def failed():
+            return (await host.state.plugin("alpha"))["runtime"]["state"] == "failed"
+
+        await until(failed)
+    (row,) = (await host.status())["plugins"]
+    health = row["runtime"]["health"]
+    assert row["healthy"] == (reply == "ready")
+    assert health["runtime"] == "ready" and health["business"] == report["business"]
+    assert health["capabilities"] == report["capabilities"]
+    assert "code" not in health and "details" not in health
+
+
+async def test_unrelated_health_and_business_errors_keep_their_contract(host, tmp_path):
+    report = {"runtime": "ready", "code": "cache_warming", "details": {"count": 2}}
+    source = probe_source(tmp_path, f"return {report!r}", first=True)
+    module = source / "fixture/__init__.py"
+    module.write_text(
+        module.read_text().replace(
+            "return {'version': 'old'}",
+            "raise PluginError('health_timeout', 'Custom error', {'domain': 'example'})",
+        )
+    )
+    result = await operate(host, "add", source=str(source), enable=True)
+    assert result["status"] == "succeeded"
+    assert host.runtimes["alpha"].health == report
+    with pytest.raises(PluginError) as caught:
+        await host.call_service("alpha", "alpha.service", "echo", {})
+    assert caught.value.as_dict() == {
+        "code": "health_timeout",
+        "message": "Custom error",
+        "details": {"domain": "example"},
+    }
