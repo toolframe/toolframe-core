@@ -205,9 +205,11 @@ async def test_migration_requires_review_and_lost_commit_ack_never_restarts_old_
     assert (await host.status())["forward_repair"] is None
 
 
-async def test_optional_provider_failure_keeps_business_running(host, tmp_path):
+async def apply_optional_provider(host, tmp_path, *, broken=False):
     for name in ("alpha", "presentation"):
-        source = fixture_source(tmp_path, name, broken=name == "presentation")
+        source = fixture_source(
+            tmp_path, name, broken=name == "presentation" and broken
+        )
         if name == "presentation":
             file = source / "fixture/__init__.py"
             file.write_text(
@@ -221,7 +223,11 @@ async def test_optional_provider_failure_keeps_business_running(host, tmp_path):
     for request in composition.plugins.values():
         request.enabled = True
     atomic_write(host.config.path, tomlkit.dumps(composition.model_dump()))
-    result = await operate(host, "apply")
+    return await operate(host, "apply")
+
+
+async def test_optional_provider_failure_keeps_business_running(host, tmp_path):
+    result = await apply_optional_provider(host, tmp_path, broken=True)
     assert result["error"]["code"] == "optional_provider_failed", result
     assert await host.call_service("alpha", "alpha.service", "echo", {}) == {
         "version": "old"
@@ -295,10 +301,10 @@ async def test_business_health_and_expiry_are_separate_from_core_and_optional_re
         resume_probe = asyncio.Event()
         original_probe = host.probe
 
-        async def paused_probe(runtime):
+        async def paused_probe(runtime, *, phase):
             probe_started.set()
             await resume_probe.wait()
-            return await original_probe(runtime)
+            return await original_probe(runtime, phase=phase)
 
         # Health probes intentionally continue while the mutation lock is held.
         # Pause an actual probe so it cannot refresh the expired observation

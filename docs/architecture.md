@@ -261,6 +261,13 @@ interval left, or be fresh at that instant if the interval equals or exceeds
 the health TTL. A failed probe or insufficient time keeps the group closed.
 Service calls still require fresh health for every dependency.
 
+Core applies `runtime.activation_timeout` to each live worker activation and
+read-only health RPC. Provider preflight uses the default worker RPC limit.
+Only a timeout from the RPC itself produces a
+[worker timeout diagnostic](operations.md#identify-a-worker-timeout).
+Probe cleanup retains leases until acknowledged. A periodic failure closes
+admission for the worker and the plugins that require it.
+
 The gateway enforces access and carries trusted caller context. Credential
 ownership remains in Auth and UI ownership in Dashboard Auth. Current configuration,
 public entrances, protected access and recovery rules are defined in

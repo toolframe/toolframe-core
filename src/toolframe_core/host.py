@@ -37,7 +37,13 @@ from .plugin_settings import (
     effective_config,
     remove_private_settings,
 )
-from .process import WorkerProcess, group_exists, process_inventory, stop_group
+from .process import (
+    DEFAULT_RPC_TIMEOUT,
+    WorkerProcess,
+    group_exists,
+    process_inventory,
+    stop_group,
+)
 from .redaction import redact, secret_values
 from .selection import prepare_selection
 from .service_logging import ServiceLogger
@@ -47,11 +53,69 @@ from .watch import SourceWatch
 from .web_access import WebAccess
 
 
+class _ProbeTimeout(PluginError):
+    """Only host-generated timeouts may contribute structured diagnostics."""
+
+    def __init__(self, plugin_id, phase, timeout, *, preflight=False):
+        details = {"plugin_id": plugin_id, "phase": phase, "timeout_seconds": timeout}
+        action = "activation" if phase == "activation" else f"{phase} health check"
+        if preflight:
+            details["preflight"] = True
+            action = "preflight activation"
+        super().__init__(
+            "activation_timeout" if phase == "activation" else "health_timeout",
+            f"{plugin_id} {action} timed out after {timeout:g}s",
+            details,
+        )
+
+    def health(self):
+        return {
+            "runtime": "failed",
+            "error": self.message,
+            "code": self.code,
+            "details": self.details,
+        }
+
+
+async def _request_probe(
+    worker,
+    plugin_id,
+    method,
+    payload,
+    *,
+    timeout=DEFAULT_RPC_TIMEOUT,
+    phase="admission",
+    preflight=False,
+):
+    try:
+        return await worker.request(method, payload, timeout=timeout)
+    except TimeoutError as error:
+        if method == "runtime.activate":
+            phase = "activation"
+        elif method != "runtime.health":
+            raise
+        raise _ProbeTimeout(plugin_id, phase, timeout, preflight=preflight) from error
+
+
+class _ReplacementError(PluginError):
+    """Keep the replacement outcome and any safe probe causes separately."""
+
+    def __init__(self, code, message, details, failure, recovery=None):
+        self.causes = {
+            key: error.as_dict()
+            for key, error in (("cause", failure), ("recovery_cause", recovery))
+            if isinstance(error, _ProbeTimeout)
+        }
+        super().__init__(code, message, {**details, **self.causes})
+
+
 @contextlib.contextmanager
 def _plugin_error_context(plugin_id):
     """Identify the failing member of a multi-plugin operation."""
     try:
         yield
+    except _ProbeTimeout:
+        raise
     except PluginError as error:
         raise PluginError(
             error.code, error.message, {**error.details, "plugin_id": plugin_id}
@@ -549,8 +613,10 @@ class Host:
                     else "failed"
                 )
                 detail = self.redact(detail)
-                if build:
+                if build and not isinstance(error, _ProbeTimeout):
                     detail = build.failure(detail)
+                    if isinstance(error, _ReplacementError):
+                        detail["details"].update(self.redact(error.causes))
                 await self.state.update_operation(
                     identifier, status=status, error=detail
                 )
@@ -1360,7 +1426,10 @@ class Host:
         (await self.record(runtime, "prepared"))
         return runtime
 
-    async def probe(self, runtime, method="runtime.health", params=None):
+    async def probe(
+        self, runtime, method="runtime.health", params=None, *, phase="admission"
+    ):
+        timeout = self.composition.runtime.activation_timeout
         members = self.graph.closure(
             runtime.name,
             optional=True,
@@ -1374,7 +1443,7 @@ class Host:
             root = Root(
                 uuid.uuid4().hex,
                 runtime.name,
-                time.time() + self.composition.runtime.activation_timeout,
+                time.time() + timeout,
                 {name: self.runtimes[name] for name in members},
                 leases,
                 read_only=True,
@@ -1391,8 +1460,13 @@ class Host:
                         "chain": [runtime.name],
                     },
                 }
-                return await runtime.worker.request(
-                    method, payload, timeout=self.composition.runtime.activation_timeout
+                return await _request_probe(
+                    runtime.worker,
+                    runtime.name,
+                    method,
+                    payload,
+                    timeout=timeout,
+                    phase=phase,
                 )
             finally:
                 await self.end_root(root)
@@ -1452,6 +1526,13 @@ class Host:
             )
             runtime._logged_state = state
 
+    async def _record_optional_failure(self, name, error):
+        self.optional_failures[name] = str(error)
+        record = {"state": "failed", "error": str(error), "host_run": self.host_run}
+        if isinstance(error, _ProbeTimeout):
+            record["health"] = error.health()
+        await self.state.runtime(name, record)
+
     async def _register_set(self, names):
         for name in self.graph.order:
             if name not in names or name in self.optional_failures:
@@ -1498,17 +1579,7 @@ class Host:
                 # business services from starting. Cleanup still has to succeed.
                 if name in {item["name"] for item in self.manager.snapshot()}:
                     await self.manager.unregister(name)
-                self.optional_failures[name] = str(error)
-                (
-                    await self.state.runtime(
-                        name,
-                        {
-                            "state": "failed",
-                            "error": str(error),
-                            "host_run": self.host_run,
-                        },
-                    )
-                )
+                await self._record_optional_failure(name, error)
             finally:
                 # Registration remains present when setup raises; cleanup/recovery must remove it.
                 self.registered = {item["name"] for item in self.manager.snapshot()}
@@ -1738,17 +1809,7 @@ class Host:
                 except Exception as error:
                     if name not in self.optional_new:
                         raise
-                    self.optional_failures[name] = str(error)
-                    (
-                        await self.state.runtime(
-                            name,
-                            {
-                                "state": "failed",
-                                "error": str(error),
-                                "host_run": self.host_run,
-                            },
-                        )
-                    )
+                    await self._record_optional_failure(name, error)
         replacement = Graph(proposed, self.composition.bindings)
         (await self.phase(operation, "prepare_resources"))
         for kind, provider in replacement.providers.items():
@@ -1777,17 +1838,7 @@ class Host:
                 except Exception as error:
                     if provider not in self.optional_new:
                         raise
-                    self.optional_failures[provider] = str(error)
-                    (
-                        await self.state.runtime(
-                            provider,
-                            {
-                                "state": "failed",
-                                "error": str(error),
-                                "host_run": self.host_run,
-                            },
-                        )
-                    )
+                    await self._record_optional_failure(provider, error)
         # Existing stores are inspected before quiescence. A schema change is never hidden in reload.
         for name in changed & replacement.candidates.keys():
             definition = replacement.definitions[name]
@@ -1890,10 +1941,11 @@ class Host:
                         await self.manager.unregister(name)
                         self.registered.remove(name)
                     except BaseException as cleanup:
-                        raise PluginError(
+                        raise _ReplacementError(
                             "cleanup_failed",
                             "Candidate cleanup could not be proven",
                             {"error": str(cleanup)},
+                            failure,
                         ) from cleanup
             if self.schema_changed:
                 (
@@ -1908,10 +1960,11 @@ class Host:
                         },
                     )
                 )
-                raise PluginError(
+                raise _ReplacementError(
                     "forward_repair_required",
                     "Schema committed or acknowledgement is unknown; data retained and old code was not restarted",
                     {"error": str(failure), "schemas": self.schema_events},
+                    failure,
                 ) from failure
             self.graph = old_graph
             self.gateway = old_gateway
@@ -1931,15 +1984,18 @@ class Host:
                         (await self.state.select(name, old["id"]))
                 (await self.write_lock())
             except Exception as recovery:
-                raise PluginError(
+                raise _ReplacementError(
                     "recovery_failed",
                     "One old-snapshot recovery failed",
                     {"error": str(recovery), "original": str(failure)},
+                    failure,
+                    recovery,
                 ) from recovery
-            raise PluginError(
+            raise _ReplacementError(
                 "failed_recovered",
                 "Candidate failed; the old snapshot cohort was restarted once",
                 {"error": str(failure), "affected": sorted(recover)},
+                failure,
             ) from failure
         if self.optional_failures:
             raise PluginError(
@@ -1981,13 +2037,16 @@ class Host:
         activated = False
         try:
             await worker.request("runtime.describe")
-            health = await worker.request(
+            health = await _request_probe(
+                worker,
+                candidate.get("plugin_id"),
                 "runtime.activate",
                 {
                     "generation": "preflight",
                     "config": candidate["config"],
                     "endpoints": candidate.get("endpoints", {}),
                 },
+                preflight=True,
             )
             activated = True
             supplied = candidate.get("endpoints", {})
@@ -2628,7 +2687,7 @@ class Host:
                 ):
                     continue
                 try:
-                    health = await self.probe(runtime)
+                    health = await self.probe(runtime, phase="periodic")
                     if (
                         self.runtimes.get(name) is not runtime
                         or name in self.gated
@@ -2655,12 +2714,14 @@ class Host:
                         or not runtime.admitted
                     ):
                         continue
-                    runtime.health = (
-                        {**error.details, "error": str(error)}
-                        if isinstance(error, PluginError)
-                        and error.code == "health_failed"
-                        else {"runtime": "failed", "error": str(error)}
-                    )
+                    if isinstance(error, _ProbeTimeout):
+                        runtime.health = error.health()
+                    elif (
+                        isinstance(error, PluginError) and error.code == "health_failed"
+                    ):
+                        runtime.health = {**error.details, "error": str(error)}
+                    else:
+                        runtime.health = {"runtime": "failed", "error": str(error)}
                     runtime.observed = time.time()
                     affected = self.graph.dependents({name})
                     self.gated.update(affected)

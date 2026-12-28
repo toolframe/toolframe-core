@@ -426,6 +426,27 @@ affect the exit code:
 | 5 | Stale plan or conflict |
 | 130 | Cancellation |
 
+### Identify a worker timeout
+
+From the application directory, run `toolframe operation status ID --json`
+or read `GET /_toolframe/v1/operations/{id}`. For a timeout,
+`error.details.plugin_id` identifies the worker, which can differ from the
+operation target. `error.details.timeout_seconds` gives the RPC limit.
+The CLI returns 4 for a failed runtime operation, including one that recovered.
+
+| Code | `details.phase` | Where to look |
+| --- | --- | --- |
+| `activation_timeout` | `activation` | The activation RPC includes startup and the first health check. Only provider preflight sets `details.preflight` to `true`. |
+| `health_timeout` | `admission` | The worker missed a health check before the group could accept calls. A reply reporting `not_ready` still gives `health_failed`. |
+| `health_timeout` | `periodic` | In `toolframe status --json`, read `plugins[].runtime.health` for the failed worker. Its `error` is a message alongside `code` and `details`. |
+
+A replacement keeps its overall outcome, such as `failed_recovered` or
+`recovery_failed`. Check `error.details.cause` for a candidate timeout and
+`error.details.recovery_cause` for a timeout while restarting the old snapshot.
+Each cause has its own `code`, `message` and `details`. For
+`optional_provider_failed`, read the affected provider's `runtime.health` in
+status for activation timeout details.
+
 ### Follow a diagnostic
 
 Run `toolframe status --explain` for readable guidance or use `--json`.
