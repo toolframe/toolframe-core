@@ -2,6 +2,14 @@
 
 For installation and platform support, see the [README](README.md).
 
+## Unreleased
+
+### Changed
+
+- Standard and Distroless images use Astral's prebuilt uv 0.13.17. Container
+  scans report [CVE-2023-49092](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
+  under a [temporary publication exception](docs/container.md#security-checks-and-updates).
+
 ## v0.10.3 — 2026-12-28
 
 ### Fixed
