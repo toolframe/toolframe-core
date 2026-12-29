@@ -2,11 +2,11 @@
 
 For installation and platform support, see the [README](README.md).
 
-## Unreleased
+## v0.10.4 — 2026-12-29
 
 ### Added
 
-- The launcher now accepts installed [uv 0.14 releases](docs/runtime.md#selecting-uv)
+- The launcher accepts stable [uv 0.14.x releases](docs/runtime.md#selecting-uv)
   on `PATH`, through `--uv-path` or via `TOOLFRAME_UV`.
 
 ### Changed
@@ -17,8 +17,15 @@ For installation and platform support, see the [README](README.md).
 
 ### Fixed
 
-- `toolframe cache clean` now recognizes uv 0.14's content-addressed files in
-  both application and shared caches.
+- `toolframe cache clean` can now clean application and shared uv caches
+  that contain uv 0.14's `files-v0` directory.
+
+### Upgrade notes
+
+- Upgrade the launcher and Core together to 0.10.4. The launcher accepts
+  installed stable uv versions `>=0.12.1,<0.15`.
+
+[Full changelog](https://github.com/toolframe/toolframe-core/compare/v0.10.3...v0.10.4)
 
 ## v0.10.3 — 2026-12-28
 
