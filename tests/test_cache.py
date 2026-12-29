@@ -240,13 +240,42 @@ def test_shared_selection_cannot_clear_an_application_cache(home, capsys, monkey
 
 
 @pytest.mark.parametrize("kind", ["uv", "--shared-uv"])
-def test_unrecognized_cache_directory_is_retained(home, capsys, kind):
+def test_clean_uv_content_addressed_files(home, capsys, kind):
+    cache = home / ".toolframe/uv-cache" if kind == "uv" else home.parent / "shared"
+    archive = populate_uv(cache)
+    cached = write(cache / "files-v0/ab/cdef")
+    installed = home / "installed.py"
+    installed.hardlink_to(cached)
+
+    preview = clean(home, capsys, kind)["targets"][0]
+    assert preview["status"] == "planned"
+    assert preview["estimated_bytes"] >= archive.stat().st_size + cached.stat().st_size
+    assert cached.exists()
+    assert clean(home, capsys, kind, "--apply")["targets"][0]["status"] == "cleaned"
+    assert not cached.exists() and not archive.exists()
+    assert installed.read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("kind", ["uv", "--shared-uv"])
+def test_reject_redirected_uv_files_bucket(home, capsys, kind):
+    cache = home / ".toolframe/uv-cache" if kind == "uv" else home.parent / "shared"
+    archive = populate_uv(cache)
+    external = write(home / "data/record")
+    (cache / "files-v0").symlink_to(external.parent, target_is_directory=True)
+    row = clean(home, capsys, kind, "--apply", code=4)["targets"][0]
+    assert row["status"] == "blocked"
+    assert external.read_bytes() == b"keep" and archive.exists()
+
+
+@pytest.mark.parametrize("kind", ["uv", "--shared-uv"])
+@pytest.mark.parametrize("entry", ["toolframe.toml", "files-v1/record", "files-v0"])
+def test_unrecognized_cache_directory_is_retained(home, capsys, kind, entry):
     cache = home / ".toolframe/uv-cache" if kind == "uv" else home.parent / "shared"
     original = write(cache / "archive-v0/fixture/record")
     clean(home, capsys, kind, "--apply", code=4)
     assert original.exists()
     populate_uv(cache)
-    unrelated = write(cache / "toolframe.toml")
+    unrelated = write(cache / entry)
     clean(home, capsys, kind, "--apply", code=4)
     assert unrelated.exists() and original.exists()
 

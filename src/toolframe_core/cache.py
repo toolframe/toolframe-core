@@ -23,7 +23,8 @@ _WEB_FILES = {
 }
 _UV_METADATA = {"CACHEDIR.TAG", ".lock", ".gitignore"}
 _UV_BUCKET = re.compile(
-    r"(archive|builds|environments|flat-index|git|interpreter|sdists|simple|wheels)-v[0-9]+"
+    r"files-v0|"
+    r"(?:archive|builds|environments|flat-index|git|interpreter|sdists|simple|wheels)-v[0-9]+"
 )
 
 
