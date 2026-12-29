@@ -47,8 +47,8 @@ follow the [network and access guidance](operations.md#lan-access).
 Use a version tag for upgrades you control, or a digest to select exact image
 bytes. Version tags may be rebuilt for updated base images and dependencies.
 Both variants use the same native release executable, uv binary and Python/Core
-preparation path for each architecture. The Dockerfile pins the base images by
-multi-platform digest and verifies the upstream uv source archive by SHA-256.
+preparation path for each architecture. The Dockerfile pins all base images,
+including Astral's uv image, by multi-platform digest.
 
 To use Distroless, replace the image in both quick-start commands with
 `ghcr.io/toolframe/toolframe:0.10.3-distroless`. It retains uv because Toolframe
@@ -176,9 +176,10 @@ seccomp policy enabled. Host kernel updates and container-engine isolation
 remain the operator's responsibility.
 
 Container CI scans the exact tested image with Trivy before uploading
-it. Publication fails for any Critical finding, any finding with a published
-fixed version (including Unknown severity), an unsupported OS, or an incomplete
-scan. For Distroless, the Debian inventory must identify each
+it. Critical findings, unsupported operating systems and incomplete scans
+always block publication. Findings with a published fix also block publication
+at any severity, subject to the temporary exception below.
+For Distroless, the Debian inventory must identify each
 [copied package](../containers/distroless-debian-packages.txt) and its version.
 Findings without a fix remain in the report; a passing check does not mean
 the image has no known vulnerabilities. Review Debian's advisory and affected
@@ -194,23 +195,25 @@ days. These artifacts are inventories, not signed image attestations.
 CI downloads the pinned Trivy archive directly from GitHub Releases and checks
 its architecture-specific SHA-256 before running it.
 
-The images build uv 0.13.13 with reqsign 0.21.0 and rsa 0.10.0. The
-[source patch](../containers/uv-rsa.patch) updates uv's Cargo lockfile and
-supplies the signing context required by reqsign for AWS, Azure and Google
-Cloud. The build runs uv's credential tests and checks the ELF architecture
-and embedded uv and rsa versions. CI shares the binary and licenses between
-both variants and caches them by architecture, builder recipe, source patch
-and workflow. Default-branch builds populate the cache. On an exact hit, CI
-checks the recorded recipe, SHA-256 hashes and executable inventory before
-using the files. A missing or invalid cache entry triggers a native build.
-Select `rebuild_uv` on a manual container run to force a fresh compile, or
-change the repository variable `TOOLFRAME_UV_CACHE_GENERATION` to populate a
-new cache for subsequent runs when refreshing the builder's OS tooling.
-The runtime image still refreshes its OS packages.
+Both variants copy the unmodified `/uv` executable from
+[Astral's official image](https://docs.astral.sh/uv/guides/integration/docker/).
+CI verifies its version, architecture and licenses in each final image.
+Trivy must report the executable and its embedded dependencies.
 
-When upgrading uv, update the source pin and checksum in the Dockerfile, the
-expected versions in `containers/verify-uv.py` and the patch against the new
-lockfile. A new uv minor series needs a compatible launcher release.
+Until **2027-03-29 at 00:00 UTC**, the [publication check](../scripts/check-container-security.py)
+accepts one Medium finding for `/usr/local/bin/uv` in both variants on both
+architectures. Official uv 0.13.17 includes `rsa` 0.9.10, flagged by
+[CVE-2023-49092](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
+with a fix in `rsa` 0.10.0. The [uv maintainer's assessment](https://github.com/astral-sh/uv/issues/23279#issuecomment-6957056349)
+considers exploitation unlikely in uv's signing operations. The raw scan and
+CI summary retain the finding. The exception expires automatically and does
+not cover other executables, versions or severities.
+
+To upgrade uv, update the official image tag and digest in the
+[Dockerfile](../Dockerfile). Pin the license URLs to the matching release
+commit and verify both SHA-256 checksums. Check the launcher's [supported uv
+range](runtime.md) and run all four image checks. Remove the exception when
+the official binary no longer triggers the advisory.
 
 Dependabot checks Docker base images and GitHub Actions dependencies every
 Monday at 04:23 UTC. Updates require review, all image checks and an explicit
@@ -288,10 +291,10 @@ before sharing the quick start. Organization policies may restrict publication.
 
 Local pushes require credentials with package write access. Use Docker's
 password-stdin authentication or use the workflow. Keep credentials out of the
-Dockerfile and build context. The allowlisted `.dockerignore` includes the uv
-patch, staged release artifacts, health probe and runtime hardening script.
+Dockerfile and build context. The allowlist in `.dockerignore` includes the
+staged release artifacts, health probe and runtime hardening script.
 
 References: [GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry),
-[uv source release](https://github.com/astral-sh/uv/releases/tag/0.13.13),
+[uv releases](https://github.com/astral-sh/uv/releases),
 [Distroless](https://github.com/GoogleContainerTools/distroless), and
 [Tini](https://github.com/krallin/tini).

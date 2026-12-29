@@ -82,7 +82,6 @@ jobs:
     with:
       release_artifacts: true
       full_acceptance: ${{ needs.policy.outputs.container_scope != 'representative' }}
-      rebuild_uv: ${{ inputs.rebuild || false }}
 
   result:
     name: CI result
