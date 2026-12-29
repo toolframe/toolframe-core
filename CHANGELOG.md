@@ -4,11 +4,21 @@ For installation and platform support, see the [README](README.md).
 
 ## Unreleased
 
+### Added
+
+- The launcher now accepts installed [uv 0.14 releases](docs/runtime.md#selecting-uv)
+  on `PATH`, through `--uv-path` or via `TOOLFRAME_UV`.
+
 ### Changed
 
 - Standard and Distroless images use Astral's prebuilt uv 0.13.17. Container
   scans report [CVE-2023-49092](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
   under a [temporary publication exception](docs/container.md#security-checks-and-updates).
+
+### Fixed
+
+- `toolframe cache clean` now recognizes uv 0.14's content-addressed files in
+  both application and shared caches.
 
 ## v0.10.3 — 2026-12-28
 

@@ -23,7 +23,7 @@ const RELEASE_MANIFEST: &str = include_str!("../uv-release-manifest.txt");
 const UV_RELEASE_BASE_URL: &str = "https://github.com/astral-sh/uv/releases/download";
 const MINIMUM_UV_VERSION: (u64, u64, u64) = (0, 12, 1);
 const UV_WITH_PYTHON_3_14_7_DOWNLOAD: (u64, u64, u64) = (0, 12, 2);
-const MAXIMUM_UV_VERSION_EXCLUSIVE: (u64, u64, u64) = (0, 14, 0);
+const MAXIMUM_UV_VERSION_EXCLUSIVE: (u64, u64, u64) = (0, 15, 0);
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -240,6 +240,11 @@ async fn matching_path_candidate(
     None
 }
 
+fn supported_uv_range((major, minor, patch): (u64, u64, u64)) -> String {
+    let (max_major, max_minor, max_patch) = MAXIMUM_UV_VERSION_EXCLUSIVE;
+    format!(">={major}.{minor}.{patch},<{max_major}.{max_minor}.{max_patch}")
+}
+
 async fn inspect_candidate(
     path: &Path,
     release: Option<&UvRelease>,
@@ -299,14 +304,9 @@ async fn inspect_candidate(
     } else if !(MINIMUM_UV_VERSION..MAXIMUM_UV_VERSION_EXCLUSIVE).contains(&build.semantic_version)
     {
         bail!(
-            "UV {} is unsupported; toolframe requires a stable UV >={}.{}.{},<{}.{}.{}",
+            "UV {} is unsupported. Toolframe requires a stable UV {}",
             build.version,
-            MINIMUM_UV_VERSION.0,
-            MINIMUM_UV_VERSION.1,
-            MINIMUM_UV_VERSION.2,
-            MAXIMUM_UV_VERSION_EXCLUSIVE.0,
-            MAXIMUM_UV_VERSION_EXCLUSIVE.1,
-            MAXIMUM_UV_VERSION_EXCLUSIVE.2,
+            supported_uv_range(MINIMUM_UV_VERSION),
         );
     } else if build.semantic_version < UV_WITH_PYTHON_3_14_7_DOWNLOAD
         && let Some(request) = bootstrap_python
@@ -334,8 +334,9 @@ async fn inspect_candidate(
         .with_context(|| format!("timed out looking for {request} with {}", path.display()))??;
         if !status.success() {
             bail!(
-                "uv {} needs an installed {request}; install that interpreter or use uv >=0.12.2,<0.14 for its built-in download",
-                build.version
+                "uv {} needs an installed {request}. Install that interpreter or use uv {} for its built-in download",
+                build.version,
+                supported_uv_range(UV_WITH_PYTHON_3_14_7_DOWNLOAD),
             );
         }
     }
@@ -1079,6 +1080,7 @@ esac
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains(&format!("needs an installed {request}")));
+        assert!(format!("{error:#}").contains(">=0.12.2,<0.15.0"));
 
         fs::write(first.with_extension("python"), b"").unwrap();
         let cold = resolve_with_path(None, &managed, true, search, None, Some(request))
@@ -1093,19 +1095,21 @@ esac
     async fn external_uv_accepts_supported_versions_without_official_hash_or_target() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("custom-uv");
-        for version in ["0.12.1", "0.12.2", "0.12.8", "0.13.0", "0.13.7", "0.13.9"] {
+        for version in [
+            "0.12.1", "0.12.2", "0.12.8", "0.13.0", "0.13.7", "0.13.9", "0.14.0", "0.14.1",
+        ] {
             fake_uv(&path, &format!("uv {version} (custom build)"));
             let resolved = inspect_candidate(&path, None, UvSource::Configured, None)
                 .await
                 .unwrap();
             assert_eq!(resolved.version, version);
         }
-        for version in ["0.8.24", "0.12.0", "0.14.0", "1.0.0"] {
+        for version in ["0.8.24", "0.12.0", "0.15.0", "1.0.0"] {
             fake_uv(&path, &format!("uv {version}"));
             let error = inspect_candidate(&path, None, UvSource::Configured, None)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains(">=0.12.1,<0.14.0"), "{error}");
+            assert!(error.to_string().contains(">=0.12.1,<0.15.0"), "{error}");
         }
     }
 
@@ -1159,9 +1163,9 @@ esac
             .collect();
         fake_uv(&bins[1].join("uv"), "not uv");
         fake_uv(&bins[2].join("uv"), "uv 0.12.0");
-        fake_uv(&bins[3].join("uv"), "uv 0.14.0");
-        fake_uv(&bins[4].join("uv"), "uv 0.12.8");
-        fake_uv(&bins[5].join("uv"), "uv 0.13.9");
+        fake_uv(&bins[3].join("uv"), "uv 0.15.0");
+        fake_uv(&bins[4].join("uv"), "uv 0.14.0");
+        fake_uv(&bins[5].join("uv"), "uv 0.14.1");
         let search_path = env::join_paths(&bins).unwrap();
         let managed_root = directory.path().join("managed");
         let release = release_for_target("aarch64-apple-darwin").unwrap();
