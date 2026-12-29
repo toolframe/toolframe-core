@@ -1,7 +1,7 @@
 # Runtime preparation and uv selection
 
 The Toolframe executable prepares Python and package environments automatically.
-It reuses an installed **stable uv version `>=0.12.1,<0.14`** when available.
+It reuses an installed **stable uv version `>=0.12.1,<0.15`** when available.
 This runtime range is separate from the exact build-tool versions used by CI.
 
 At startup, `toolframe serve` runs `ps -axo pid=,pgid=,command=` to identify

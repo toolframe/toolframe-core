@@ -4,6 +4,11 @@ For installation and platform support, see the [README](README.md).
 
 ## Unreleased
 
+### Added
+
+- The launcher now accepts installed [uv 0.14 releases](docs/runtime.md#selecting-uv)
+  on `PATH`, through `--uv-path` or via `TOOLFRAME_UV`.
+
 ### Changed
 
 - Standard and Distroless images use Astral's prebuilt uv 0.13.17. Container
